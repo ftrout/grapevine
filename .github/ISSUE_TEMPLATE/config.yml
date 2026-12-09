@@ -1,0 +1,5 @@
+blank_issues_enabled: true
+contact_links:
+  - name: Report a vulnerability
+    url: https://github.com/ftrout/grapevine/security/advisories/new
+    about: Please use GitHub's private vulnerability reporting on this repository (Security tab, "Report a vulnerability") instead of opening a public issue. Include what you did, what happened, and what you expected.

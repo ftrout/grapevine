@@ -1,0 +1,21 @@
+{
+  "name": "grapevine-plugin",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Hear what people say about your project on X, from inside your repo. A Grok Build plugin.",
+  "license": "MIT",
+  "repository": "https://github.com/ftrout/grapevine",
+  "homepage": "https://github.com/ftrout/grapevine",
+  "bugs": "https://github.com/ftrout/grapevine/issues",
+  "author": {
+    "name": "Frank Trout",
+    "url": "https://github.com/ftrout"
+  },
+  "type": "module",
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test test/*.test.mjs"
+  }
+}

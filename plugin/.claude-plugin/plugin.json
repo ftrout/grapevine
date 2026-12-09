@@ -1,0 +1,25 @@
+{
+  "name": "grapevine",
+  "version": "0.1.0",
+  "description": "Hear what people say about your project on X: a feedback digest matched against your GitHub issues, drafted issues for what is new, and release posts. Built on the xAI x_search tool.",
+  "author": {
+    "name": "Frank Trout",
+    "url": "https://github.com/ftrout"
+  },
+  "homepage": "https://github.com/ftrout/grapevine",
+  "repository": "https://github.com/ftrout/grapevine",
+  "license": "MIT",
+  "keywords": [
+    "grapevine",
+    "x-search",
+    "feedback",
+    "maintainers",
+    "open-source",
+    "github-issues"
+  ],
+  "network": {
+    "hosts": [
+      "api.x.ai"
+    ]
+  }
+}

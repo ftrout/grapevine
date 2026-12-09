@@ -1,0 +1,44 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+# A newer push to the same pull request replaces the run in progress. Runs on main are kept.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  test:
+    runs-on: ${{ matrix.os }}
+    # The suite takes seconds. The limit stops a hung test from holding a runner for hours.
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+        node: [20, 22, 24, 26]
+        include:
+          # Windows guards the line endings set in .gitattributes. Not on Node 20: the Windows
+          # shell leaves the test glob alone and Node only expands it itself from version 21.
+          - os: windows-latest
+            node: 22
+          - os: windows-latest
+            node: 24
+          - os: windows-latest
+            node: 26
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Nothing here pushes, so the token is not left in the checkout.
+          persist-credentials: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: ${{ matrix.node }}
+      # No install step: the plugin has no dependencies.
+      - run: npm test

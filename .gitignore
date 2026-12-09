@@ -1,0 +1,10 @@
+node_modules/
+.DS_Store
+*.tmp
+
+# grapevine's own per-project state (posts already shown)
+.grapevine/
+
+# local agent settings
+.claude/settings.local.json
+.claude/.cc-writes/

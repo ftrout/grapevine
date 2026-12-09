@@ -1,0 +1,44 @@
+{
+  "name": "grapevine",
+  "version": "0.1.0",
+  "description": "Hear what people say about your project on X: a feedback digest matched against your GitHub issues, drafted issues for what is new, and release posts. Built on the xAI x_search tool.",
+  "author": {
+    "name": "Frank Trout",
+    "url": "https://github.com/ftrout"
+  },
+  "homepage": "https://github.com/ftrout/grapevine",
+  "repository": "https://github.com/ftrout/grapevine",
+  "license": "MIT",
+  "keywords": [
+    "grapevine",
+    "x-search",
+    "feedback",
+    "maintainers",
+    "open-source",
+    "github-issues"
+  ],
+  "logo": "assets/logo.svg",
+  "variables": {
+    "type": "object",
+    "properties": {
+      "GRAPEVINE_XAI_API_KEY": {
+        "type": "string",
+        "title": "xAI API key",
+        "description": "Key from console.x.ai. Sent only to api.x.ai to run X searches."
+      },
+      "XAI_API_KEY": {
+        "type": "string",
+        "title": "xAI API key (fallback)",
+        "description": "Used only when GRAPEVINE_XAI_API_KEY is empty and the host passes this variable to plugins."
+      },
+      "GRAPEVINE_MODEL": {
+        "type": "string",
+        "title": "Model",
+        "description": "Optional model sent to the xAI API. Leave empty to use grok-4.7."
+      }
+    },
+    "required": [
+      "GRAPEVINE_XAI_API_KEY"
+    ]
+  }
+}

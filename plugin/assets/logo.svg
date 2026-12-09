@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" role="img" aria-label="grapevine">
+  <rect width="64" height="64" rx="14" fill="#14121a"/>
+  <path d="M32 9c0 6 3 9 9 10" fill="none" stroke="#8fd18a" stroke-width="3" stroke-linecap="round"/>
+  <path d="M41 19c6-1 9-5 8-10-6 0-9 4-8 10z" fill="#8fd18a"/>
+  <g fill="#a78bfa">
+    <circle cx="23" cy="26" r="6.5"/>
+    <circle cx="37" cy="26" r="6.5"/>
+    <circle cx="30" cy="38" r="6.5"/>
+    <circle cx="44" cy="38" r="6.5"/>
+    <circle cx="16" cy="38" r="6.5" opacity=".75"/>
+    <circle cx="23" cy="50" r="6.5" opacity=".9"/>
+    <circle cx="37" cy="50" r="6.5"/>
+  </g>
+</svg>

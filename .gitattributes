@@ -1,0 +1,3 @@
+# Check text files out with LF on every platform. Skills and agents are parsed by their first
+# lines, and the tests reject carriage returns as hidden characters.
+* text=auto eol=lf

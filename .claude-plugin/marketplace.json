@@ -1,0 +1,21 @@
+{
+  "name": "grapevine",
+  "description": "Self-hosted marketplace for the grapevine plugin.",
+  "owner": {
+    "name": "Frank Trout"
+  },
+  "plugins": [
+    {
+      "name": "grapevine",
+      "source": "./plugin",
+      "description": "Hear what people say about your project on X: a feedback digest matched against your GitHub issues, drafted issues for what is new, and release posts. Built on the xAI x_search tool.",
+      "category": "productivity",
+      "homepage": "https://github.com/ftrout/grapevine",
+      "keywords": [
+        "grapevine",
+        "grapevine x feedback",
+        "grapevine digest"
+      ]
+    }
+  ]
+}
