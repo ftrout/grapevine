@@ -331,10 +331,13 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
     const response = responses.at(-1);
     const { items, warnings } = parsed;
 
-    // An answer that came from no search says nothing about the window.
+    // An answer that came from no search says nothing about the window, and the posts in it
+    // did not come from a search. Recording them would hide a real post from a later digest.
     const noSearch = ranNoSearches(response);
     if (noSearch) {
-      warnings.push('The model ran no searches, so this window was not searched. The next default search covers it again.');
+      warnings.push(
+        'The model ran no searches, so this window was not searched. These posts were not recorded as shown. The next default search covers it again.',
+      );
     }
 
     let fresh = items;
@@ -342,7 +345,8 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
       await withStateLock(projectDir, async () => {
         const state = await loadState(projectDir);
         fresh = items.filter((item) => !Object.hasOwn(state.seen, item.id));
-        if (!remember) return;
+        // Leave seen.json and last_run untouched, and do not create the file when it is absent.
+        if (!remember || noSearch) return;
         for (const item of fresh) state.seen[item.id] = today;
         // last_run is where the next default search starts. Move it only when this search ran up
         // to today and began no later than the old value; otherwise (a look at an older window,

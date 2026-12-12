@@ -47,8 +47,10 @@
   billed.
 - The xAI key is removed from an HTTP error body that repeats it.
 - A `tools/call` sent without an id is not run.
-- `last_run` stays where it is when the usage block reports that no search ran, and the result
-  carries a warning.
+- When the usage block reports that no search ran, `last_run` stays where it is, no post id
+  from that answer is written to `seen.json` (and the file is not created when it is absent),
+  and the result warns that the window was not searched and that those posts were not recorded
+  as shown. An answer with no usage block is still recorded.
 - `x_thread` returns at most 25 posts, the number its prompt asks for.
 - The request to the xAI API is made with Node's `https` module. The built-in `fetch` ends a
   request after 300 seconds without response headers, which cut short the longer waits that

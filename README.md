@@ -217,6 +217,9 @@ See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
 ## Limitations
 
 - X search returns what the model found, not every post. A digest is a sample, not a census.
+- When the model reports that it ran no searches, the posts in that answer are still returned,
+  but none of them are recorded as shown and `last_run` stays where it is. The result says the
+  window was not searched. An answer with no usage block is recorded as usual.
 - You pay for every post the search fetches, and it keeps only those it judges to be feedback
   about the project. The tool result states both counts. When posts were fetched and none were kept, it
   says the search ran and was billed and that none of those posts were kept as feedback about
