@@ -72,3 +72,5 @@
   asks before searching when the budget is above 50; a `billing` line is passed on;
   `/grapevine-triage` names the repository in each approval question and may read threads at
   the same time.
+- CodeQL scans JavaScript, TypeScript, and GitHub Actions workflows on pushes and pull requests
+  to `main`, and once a week.
