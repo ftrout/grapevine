@@ -69,7 +69,7 @@ export const TOOLS = [
         terms: {
           type: 'array',
           items: { type: 'string' },
-          description: `Names or phrases the project goes by, e.g. ["fastify", "fastify.js"]. Up to ${LIMITS.maxTerms}. Falls back to "terms" in .grapevine.json.`,
+          description: `Names or phrases the project goes by, e.g. ["fastify", "fastify.js"]. Up to ${LIMITS.maxTerms}. An empty list falls back to the config in .grapevine.json, and so does leaving this out.`,
         },
         project_dir: {
           type: 'string',
@@ -311,7 +311,12 @@ export function createHandler({
     // The skills put this value into `gh` commands, so a wrong one stops the call before it costs anything.
     const repo = normalizeRepo(config.repo);
 
-    const terms = normalizeTerms(args.terms ?? config.terms);
+    // `[]` is not nullish, so `args.terms ?? config.terms` would keep an empty list and ignore
+    // terms that are already in the config. An empty list, or one whose entries are all empty
+    // after cleaning, means the caller passed none of their own. A list with a real term still
+    // replaces the config. An empty `exclude_handles` list does not fall back.
+    const givenTerms = args.terms === undefined || args.terms === null ? [] : normalizeTerms(args.terms);
+    const terms = givenTerms.length > 0 ? givenTerms : normalizeTerms(config.terms);
     if (terms.length === 0) {
       throw new InputError('No search terms. Pass "terms", or add them to .grapevine.json (run /grapevine-init).');
     }

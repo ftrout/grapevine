@@ -60,7 +60,7 @@ anyone, or creates or edits issues.
    Then call the `x_mentions` tool of the `grapevine` MCP server with `project_dir` set to
    the absolute path of the repository root, plus `from_date` / `to_date` if the user gave a
    window. Do not pass `terms` unless the user asked for different ones; the tool reads them from
-   the config.
+   the config. An empty `terms` list falls back to the config too.
    If the tool reports that `GRAPEVINE_XAI_API_KEY` is not set, relay its instructions and stop.
    If the tool error says the xAI API rejected the key, names the model that was sent, or says
    to wait before calling again, relay that text and stop.
