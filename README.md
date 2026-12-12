@@ -62,6 +62,19 @@ The search ran and was billed, and none of the fetched posts were kept as feedba
 Cost: 9 posts fetched, $0.08.
 ```
 
+A later run can fetch posts that an earlier call already returned. Those were kept as feedback
+and are left out of the digest. The result says how many:
+
+```markdown
+## What X is saying about acme-router (2026-12-05 to 2026-12-05)
+
+Fetched 30 posts and kept 0.
+
+2 posts were kept as feedback and are left out because an earlier call already returned them.
+
+Cost: 30 posts fetched, $0.15.
+```
+
 ## Requirements
 
 - Node.js 20 or newer (the server has no dependencies, so there is nothing to install)
@@ -220,7 +233,10 @@ See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
 - You pay for every post the search fetches, and it keeps only those it judges to be feedback
   about the project. The tool result states both counts. When posts were fetched and none were kept, it
   says the search ran and was billed and that none of those posts were kept as feedback about
-  the project. A digest that lists no posts says the same.
+  the project. When posts were kept as feedback and then left out because an earlier call already
+  returned them, the result says how many, for example: "2 posts were kept as feedback and are
+  left out because an earlier call already returned them." A digest that lists no posts says the
+  same reason the tool gave.
 - When the model answer cannot be read, `x_mentions` and `x_thread` return an error instead of a
   successful empty result. The error says the mentions or the thread could not be read. When the
   API reported a billed amount, it includes a sentence of the form "This call was billed $0.0525

@@ -121,7 +121,8 @@ anyone, or creates or edits issues.
    day after. A window of one day is headed with the same date twice, as "(D to D)".
 
    When the digest lists no posts, keep the fetched and kept line and the cost line. When every
-   fetched post was dropped, include the explanation under that line:
+   fetched post was dropped, and `counts.hidden_as_already_seen` is zero, include the explanation
+   under that line:
 
    ```markdown
    ## What X is saying about PROJECT (FROM to LAST_DAY)
@@ -132,6 +133,25 @@ anyone, or creates or edits issues.
 
    Cost: P posts fetched, $C.
    ```
+
+   When `counts.hidden_as_already_seen` is above zero, state how many posts were left out as
+   already shown. That number is `counts.hidden_as_already_seen`. Those posts were kept as
+   feedback; do not describe them as dropped for not being feedback. The tool writes the sentence
+   on `fetched_and_kept`. Repeat it under the fetched and kept line, including when some new
+   posts are listed as well:
+
+   ```markdown
+   ## What X is saying about PROJECT (FROM to LAST_DAY)
+
+   Fetched P posts and kept K.
+
+   H posts were kept as feedback and are left out because an earlier call already returned them.
+
+   Cost: P posts fetched, $C.
+   ```
+
+   H is `counts.hidden_as_already_seen`. With one such post the tool says "1 post was kept as
+   feedback and is left out because an earlier call already returned it."
 
    Rules for the digest:
    - Summarise in your own words. Quote at most a short phrase from any post.
@@ -146,11 +166,16 @@ anyone, or creates or edits issues.
      to the number of posts listed.
    - When far fewer posts are listed than were fetched, say so in one line: the search drops
      posts that are not feedback about the project, and the fee covers every post fetched.
-   - When every fetched post was dropped, include that same kind of explanation: the search ran
-     and was billed, and none of the fetched posts were kept as feedback about the project. The
-     tool writes it on `fetched_and_kept` only when posts were fetched and the answer was
-     readable. Do not write it when no posts were fetched. When the mentions could not be read,
-     that result is the error in step 3, so there is no digest and no billed-empty line.
+     Posts counted in `counts.hidden_as_already_seen` are not that drop. State how many were
+     left out as already shown, using `counts.hidden_as_already_seen`, and do not describe those
+     posts as dropped for not being feedback.
+   - When every fetched post was dropped, and `counts.hidden_as_already_seen` is zero, include
+     that same kind of explanation: the search ran and was billed, and none of the fetched posts
+     were kept as feedback about the project. The tool writes it on `fetched_and_kept` only when
+     posts were fetched and the answer was readable. Do not write it when no posts were fetched.
+     Do not write it when `counts.hidden_as_already_seen` is above zero: those posts were kept as
+     feedback and left out as already shown. When the mentions could not be read, that result is
+     the error in step 3, so there is no digest and no billed-empty line.
    - Repeat any `warnings` from the tool at the end.
 
 6. **Offer next steps, do not take them.** If there are new bugs or feature requests, mention
