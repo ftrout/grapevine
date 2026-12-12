@@ -397,6 +397,87 @@ test('an empty, blank or unexpanded GRAPEVINE_MODEL uses the default model', asy
   }
 });
 
+test('HTTP 401 and 403 name the variable the key was read from and do not repeat the key', async () => {
+  const cases = [
+    [{ GRAPEVINE_XAI_API_KEY: 'grapevine-key-value', XAI_API_KEY: 'fallback-key-value' }, 'GRAPEVINE_XAI_API_KEY', 'grapevine-key-value'],
+    [{ XAI_API_KEY: 'fallback-key-value' }, 'XAI_API_KEY', 'fallback-key-value'],
+  ];
+  for (const status of [401, 403]) {
+    for (const [env, variable, key] of cases) {
+      const { fetchImpl } = fakeFetch({ status, json: { error: { message: `Incorrect API key provided: ${key}.` } } });
+      const response = await createHandler({ env, fetchImpl, now: NOW })(call('x_mentions', { terms: ['a'] }));
+      const text = response.result.content[0].text;
+      assert.equal(response.result.isError, true);
+      assert.equal(
+        text,
+        `The xAI API returned HTTP ${status}: Incorrect API key provided: [redacted]. The xAI API rejected the key. Set ${variable} again and restart the agent.`,
+      );
+      assert.equal(text.includes('grapevine-key-value'), false);
+      assert.equal(text.includes('fallback-key-value'), false);
+    }
+  }
+});
+
+test('HTTP 404 names the model that was sent and how GRAPEVINE_MODEL sets it', async () => {
+  const cases = [
+    [ENV, 'grok-4.7'],
+    [{ ...ENV, GRAPEVINE_MODEL: 'grok-retired' }, 'grok-retired'],
+  ];
+  for (const [env, model] of cases) {
+    const { fetchImpl, calls } = fakeFetch({ status: 404, json: { error: { message: 'The model does not exist' } } });
+    const response = await createHandler({ env, fetchImpl, now: NOW })(call('x_mentions', { terms: ['a'] }));
+    const text = response.result.content[0].text;
+    assert.equal(response.result.isError, true);
+    assert.equal(calls[0].body.model, model);
+    assert.equal(
+      text,
+      `The xAI API returned HTTP 404: The model does not exist. The model ${model} was sent. GRAPEVINE_MODEL sets it, and leaving it unset uses the default model.`,
+    );
+  }
+});
+
+test('HTTP 429 says the rate limit or spending limit was reached and to wait', async () => {
+  const expected =
+    "The xAI API returned HTTP 429: Rate limit reached. The xAI API's rate limit or the account's spending limit was reached. Wait before calling again.";
+  const mentions = fakeFetch({ status: 429, json: { error: { message: 'Rate limit reached' } } });
+  const mentionsResponse = await createHandler({ env: ENV, fetchImpl: mentions.fetchImpl, now: NOW })(call('x_mentions', { terms: ['a'] }));
+  assert.equal(mentionsResponse.result.isError, true);
+  assert.equal(mentionsResponse.result.content[0].text, expected);
+
+  const thread = fakeFetch({ status: 429, json: { error: { message: 'Rate limit reached' } } });
+  const threadResponse = await createHandler({ env: ENV, fetchImpl: thread.fetchImpl, now: NOW })(
+    call('x_thread', { url: 'https://x.com/someone/status/1234567890' }),
+  );
+  assert.equal(threadResponse.result.isError, true);
+  assert.equal(threadResponse.result.content[0].text, expected);
+});
+
+test('HTTP 400 gains no advice about the key, the model or a limit', async () => {
+  const { fetchImpl } = fakeFetch({ status: 400, json: { error: { message: 'Bad request' } } });
+  const response = await createHandler({ env: ENV, fetchImpl, now: NOW })(call('x_mentions', { terms: ['a'] }));
+  assert.equal(response.result.isError, true);
+  assert.equal(response.result.content[0].text, 'The xAI API returned HTTP 400: Bad request');
+});
+
+test('a long GRAPEVINE_MODEL with a control character is cleaned and capped in an HTTP 404 error', async () => {
+  const raw = `grok-\u0007${'m'.repeat(200)}`;
+  const shown = `grok- ${'m'.repeat(93)}…`;
+  assert.equal(shown.length, 100);
+  const { fetchImpl, calls } = fakeFetch({ status: 404, json: { error: { message: 'model does not exist' } } });
+  const response = await createHandler({ env: { ...ENV, GRAPEVINE_MODEL: raw }, fetchImpl, now: NOW })(
+    call('x_mentions', { terms: ['a'] }),
+  );
+  const text = response.result.content[0].text;
+  assert.equal(response.result.isError, true);
+  assert.equal(calls[0].body.model, raw, 'the request still sends the model as it was set');
+  assert.equal(
+    text,
+    `The xAI API returned HTTP 404: model does not exist. The model ${shown} was sent. GRAPEVINE_MODEL sets it, and leaving it unset uses the default model.`,
+  );
+  assert.equal(text.includes('\u0007'), false);
+  assert.equal(text.includes('m'.repeat(100)), false);
+});
+
 test('x_thread returns the thread and rejects anything that is not a post link', async () => {
   const { fetchImpl, calls } = fakeFetch(
     fakeResponse({

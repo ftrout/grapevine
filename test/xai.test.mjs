@@ -558,12 +558,18 @@ test('an HTTP 5xx error says the call may still have been billed', async () => {
 });
 
 test('an HTTP 4xx error does not say the call may have been billed', async () => {
+  const expected = {
+    400: 'The xAI API returned HTTP 400: refused',
+    401: 'The xAI API returned HTTP 401: refused. The xAI API rejected the key. Set GRAPEVINE_XAI_API_KEY again and restart the agent.',
+    429: "The xAI API returned HTTP 429: refused. The xAI API's rate limit or the account's spending limit was reached. Wait before calling again.",
+  };
   for (const status of [400, 401, 429]) {
     const { fetchImpl } = fakeFetch({ status, json: { error: { message: 'refused' } } });
     await assert.rejects(callResponses({ apiKey: 'test-key', body: {}, fetchImpl }), (err) => {
       assert.ok(err instanceof XaiError);
       assert.equal(err.status, status);
-      assert.equal(err.message, `The xAI API returned HTTP ${status}: refused`);
+      assert.equal(err.message, expected[status]);
+      assert.doesNotMatch(err.message, /may still have been billed/);
       return true;
     });
   }

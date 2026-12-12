@@ -268,7 +268,7 @@ function readApiKey(env) {
     if (!API_KEY_RE.test(value)) {
       throw new InputError(`${name} contains spaces or characters that cannot be part of an xAI API key. Set it again, then restart the agent.`);
     }
-    return value;
+    return { apiKey: value, keyVariable: name };
   }
   throw new InputError(
     'GRAPEVINE_XAI_API_KEY is not set. Create a key at https://console.x.ai, export it in the shell that starts ' +
@@ -338,10 +338,10 @@ export function createHandler({
     const fromDate = givenFrom ?? (windowShortened ? earliestDefaultFrom : defaultFrom);
     if (fromDate >= toDate) throw new InputError('from_date must be earlier than to_date');
 
-    const apiKey = readApiKey(env);
+    const { apiKey, keyVariable } = readApiKey(env);
     const body = buildMentionsRequest({ terms, fromDate, toDate, excludeHandles, maxPosts, model });
     const { responses, parsed, retryError } = await askWithRetry({
-      call: () => callResponses({ apiKey, body, fetchImpl, timeoutMs: timeoutMsForBudget(maxPosts), signal }),
+      call: () => callResponses({ apiKey, keyVariable, body, fetchImpl, timeoutMs: timeoutMsForBudget(maxPosts), signal }),
       parse: (response) => parseMentions(response, { maxPosts }),
       retry: args.retry_on_unreadable === true,
     });
@@ -457,10 +457,10 @@ export function createHandler({
     requireBoolean(args.retry_on_unreadable, 'retry_on_unreadable');
     const post = normalizePostUrl(args.url);
     if (!post) throw new InputError('url must be a link to an X post, like https://x.com/someone/status/1234567890');
-    const apiKey = readApiKey(env);
+    const { apiKey, keyVariable } = readApiKey(env);
     const body = buildThreadRequest({ url: post.url, model });
     const { responses, parsed, retryError } = await askWithRetry({
-      call: () => callResponses({ apiKey, body, fetchImpl, timeoutMs: THREAD_TIMEOUT_MS, signal }),
+      call: () => callResponses({ apiKey, keyVariable, body, fetchImpl, timeoutMs: THREAD_TIMEOUT_MS, signal }),
       parse: (response) => parseThread(response, { targetId: post.id }),
       retry: args.retry_on_unreadable === true,
     });
