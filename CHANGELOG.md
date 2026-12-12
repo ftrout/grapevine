@@ -85,3 +85,5 @@
   run is older, the result names the days that were not searched and how to pass `from_date`
   to search them. A search that was shortened this way and ran up to today still moves
   `last_run` to today.
+- CodeQL scans JavaScript, TypeScript, and GitHub Actions workflows on pushes and pull requests
+  to `main`, and once a week.
