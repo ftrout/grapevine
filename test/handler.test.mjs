@@ -183,6 +183,72 @@ test('x_mentions notes that a billed search kept no posts, unless the answer cou
   assert.doesNotMatch(hidden.fetched_and_kept, /none of the fetched posts were kept as feedback/);
 });
 
+test('x_mentions says how many kept posts were left out because an earlier call returned them', async (t) => {
+  const dir = await tempDir(t);
+  const usage = { x_search_calls: 1, x_posts_fetched: 30, x_users_fetched: 0 };
+  const same = fakeResponse({
+    payload: { items: [post(1), post(2)] },
+    citedUrls: [post(1).url, post(2).url],
+    usage,
+  });
+  const { fetchImpl } = fakeFetch(same);
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+  const run = () => handle(call('x_mentions', { project_dir: dir, terms: ['acme'] }));
+
+  const first = payloadOf(await run());
+  assert.equal(first.counts.hidden_as_already_seen, 0);
+  assert.doesNotMatch(first.fetched_and_kept, /left out because an earlier call/);
+
+  const second = payloadOf(await run());
+  assert.equal(second.items.length, 0);
+  assert.equal(second.counts.hidden_as_already_seen, 2);
+  assert.equal(
+    second.fetched_and_kept,
+    'Fetched 30 posts and kept 0. 2 posts were kept as feedback and are left out because an earlier call already returned them.',
+  );
+  assert.doesNotMatch(second.fetched_and_kept, /none of the fetched posts were kept as feedback/);
+});
+
+test('x_mentions states already-shown posts when the second answer also lists a new post', async (t) => {
+  const dir = await tempDir(t);
+  const usage = { x_search_calls: 1, x_posts_fetched: 9, x_users_fetched: 0 };
+  const { fetchImpl } = fakeFetch(
+    fakeResponse({ payload: { items: [post(1)] }, usage }),
+    fakeResponse({ payload: { items: [post(1), post(2)] }, citedUrls: [post(2).url], usage }),
+  );
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+  const run = () => handle(call('x_mentions', { project_dir: dir, terms: ['acme'] }));
+
+  await run();
+  const second = payloadOf(await run());
+  assert.deepEqual(second.items.map((item) => item.id), [idOf(2)]);
+  assert.equal(second.counts.hidden_as_already_seen, 1);
+  assert.match(second.fetched_and_kept, /Fetched 9 posts and kept 1\./);
+  const stated = Number(second.fetched_and_kept.match(/(\d+) posts? (?:was|were) kept as feedback/)[1]);
+  assert.equal(stated, second.counts.hidden_as_already_seen);
+  assert.match(
+    second.fetched_and_kept,
+    /1 post was kept as feedback and is left out because an earlier call already returned it\./,
+  );
+  assert.doesNotMatch(second.fetched_and_kept, /none of the fetched posts were kept as feedback/);
+});
+
+test('x_mentions with include_seen does not say posts were left out as already shown', async (t) => {
+  const dir = await tempDir(t);
+  const usage = { x_search_calls: 1, x_posts_fetched: 30, x_users_fetched: 0 };
+  const same = fakeResponse({ payload: { items: [post(1), post(2)] }, usage });
+  const { fetchImpl } = fakeFetch(same);
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+  await handle(call('x_mentions', { project_dir: dir, terms: ['acme'] }));
+  const shown = payloadOf(
+    await handle(call('x_mentions', { project_dir: dir, terms: ['acme'], include_seen: true })),
+  );
+  assert.equal(shown.counts.hidden_as_already_seen, 0);
+  assert.deepEqual(shown.items.map((item) => item.id), [idOf(1), idOf(2)]);
+  assert.equal(shown.fetched_and_kept, 'Fetched 30 posts and kept 2.');
+  assert.doesNotMatch(shown.fetched_and_kept, /left out because an earlier call/);
+});
+
 test('x_mentions uses .grapevine.json defaults and hides posts it already returned', async (t) => {
   const dir = await tempDir(t);
   await writeFile(
