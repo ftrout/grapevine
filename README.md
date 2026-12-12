@@ -157,7 +157,7 @@ meant to be committed.
 
 | Field | Meaning |
 |---|---|
-| `terms` | Up to 10 names or phrases people use for the project. Avoid bare common words. |
+| `terms` | Up to 10 names or phrases people use for the project. Avoid bare common words. An empty `terms` list passed to `x_mentions` falls back to this field. |
 | `repo` | `owner/name` on GitHub, used for issue matching and filing. Letters, digits, `.`, `_` and `-` only; the tool refuses any other value before it searches. |
 | `exclude_handles` | Up to 20 X handles to ignore, such as the project's own account |
 | `max_posts` | Approximate budget of posts to fetch per run (10 to 300, default 50) |

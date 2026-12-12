@@ -60,7 +60,7 @@ anyone, or creates or edits issues.
    Then call the `x_mentions` tool of the `grapevine` MCP server with `project_dir` set to
    the absolute path of the repository root, plus `from_date` / `to_date` if the user gave a
    window. Do not pass `terms` unless the user asked for different ones; the tool reads them from
-   the config.
+   the config. An empty `terms` list falls back to the config too.
    If the tool reports that `GRAPEVINE_XAI_API_KEY` is not set, relay its instructions and stop.
    When `x_mentions` returns an error saying the mentions could not be read, relay the error
    text word for word, including the billing sentence. Write no digest and no "Fetched P posts

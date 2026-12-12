@@ -1213,3 +1213,62 @@ test('cancelAll stops every call in progress, and they get no reply and record n
   assert.equal(aborted, 2);
   await assert.rejects(readFile(seenFile(dir)), { code: 'ENOENT' });
 });
+
+function termsInRequest(body) {
+  const match = /names or terms: (\[[^\]]*\])\./.exec(body.input[1].content);
+  assert.ok(match, 'the request names the search terms');
+  return JSON.parse(match[1]);
+}
+
+test('an empty terms list, or one that cleans to nothing, uses the terms from the config', async (t) => {
+  const dir = await tempDir(t);
+  await writeFile(path.join(dir, '.grapevine.json'), JSON.stringify({ terms: ['from-config'] }));
+  const { fetchImpl, calls } = fakeFetch(fakeResponse({ payload: { items: [] } }));
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+
+  for (const terms of [[], ['  ']]) {
+    const payload = payloadOf(await handle(call('x_mentions', { project_dir: dir, terms })));
+    assert.deepEqual(payload.terms, ['from-config'], JSON.stringify(terms));
+    assert.deepEqual(termsInRequest(calls.at(-1).body), ['from-config'], JSON.stringify(terms));
+  }
+  assert.equal(calls.length, 2);
+});
+
+test('empty terms fail with No search terms before any API call when the config has none', async (t) => {
+  const dir = await tempDir(t);
+  await writeFile(path.join(dir, '.grapevine.json'), JSON.stringify({ exclude_handles: ['acme'] }));
+  const blank = await tempDir(t);
+  await writeFile(path.join(blank, '.grapevine.json'), JSON.stringify({ terms: ['  '] }));
+  const cases = [
+    { project_dir: dir, terms: [] },
+    { project_dir: dir, terms: ['  '] },
+    { project_dir: blank, terms: [] },
+    { terms: [] },
+    { terms: ['  '] },
+  ];
+  for (const args of cases) {
+    const { fetchImpl, calls } = fakeFetch(fakeResponse({ payload: { items: [] } }));
+    const response = await createHandler({ env: ENV, fetchImpl, now: NOW })(call('x_mentions', args));
+    assert.equal(response.result.isError, true, JSON.stringify(args));
+    assert.match(response.result.content[0].text, /No search terms/);
+    assert.equal(calls.length, 0, JSON.stringify(args));
+  }
+});
+
+test('a terms list with a real term replaces the config terms', async (t) => {
+  const dir = await tempDir(t);
+  await writeFile(path.join(dir, '.grapevine.json'), JSON.stringify({ terms: ['from-config'] }));
+  const { fetchImpl, calls } = fakeFetch(fakeResponse({ payload: { items: [] } }));
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+  const payload = payloadOf(await handle(call('x_mentions', { project_dir: dir, terms: ['from-caller', '  '] })));
+  assert.deepEqual(payload.terms, ['from-caller']);
+  assert.deepEqual(termsInRequest(calls[0].body), ['from-caller']);
+  assert.equal(calls[0].body.input[1].content.includes('from-config'), false);
+});
+
+test('the terms description says an empty list falls back to the config', async () => {
+  const handle = createHandler({ env: ENV });
+  const { result } = await handle(rpc('tools/list'));
+  const mentions = result.tools.find((tool) => tool.name === 'x_mentions');
+  assert.match(mentions.inputSchema.properties.terms.description, /An empty list falls back to the config/);
+});
