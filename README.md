@@ -1,6 +1,7 @@
 # grapevine
 
 [![ci](https://github.com/ftrout/grapevine/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/ftrout/grapevine/actions/workflows/ci.yml)
+[![codeql](https://github.com/ftrout/grapevine/actions/workflows/codeql.yml/badge.svg?branch=main)](https://github.com/ftrout/grapevine/actions/workflows/codeql.yml)
 
 Hear what people say about your project on X, from inside your repo.
 
@@ -47,13 +48,27 @@ Fetched 47 posts and kept 6.
 Cost: 47 posts fetched, $0.36.
 ```
 
-The dates in the heading are UTC, and the second is the last day searched. A post with no
-`posted_at` is printed with the author and the link, and no date after the handle.
+The dates in the heading are UTC, and the second is the last day searched (`window.last_day`).
 
-With no `from_date`, the search starts at the stored last run when that is earlier than the end
-of the window, and otherwise 7 days before that end (7 days before today when the end is left at
-tomorrow). It never starts more than 30 days before the end. When the stored last run is older,
-the result names the days that were not searched; pass `from_date` to search them.
+`posted_at` on a mention or a thread post is a real calendar day (`YYYY-MM-DD`) or null. A value
+that is not a real day, such as `9999-99-99` or `2026-02-31`, is returned as null, and the post
+is still included. A timestamp that starts with a real day, such as `2026-12-01T10:15:00Z`, is
+returned as that day. The digest prints that date after the handle. When `posted_at` is null it
+prints the author and the link, and no date.
+
+`to_date` is exclusive and defaults to tomorrow, so with no dates the last day searched is today.
+`from_date` and `to_date` have to be real `YYYY-MM-DD` days; `2026-02-31` is rejected, and
+`from_date` has to be earlier than `to_date`. With no `from_date`, the search starts at the
+stored last run when that day is earlier than `to_date`. Otherwise it starts 7 days before
+`to_date` when you set `to_date`, and 7 days before today when you leave `to_date` unset. A start
+chosen that way is never more than 30 days before `to_date`. A last run exactly 30 days before
+`to_date` is still searched. When the stored last run is older, the result warns: "The stored
+last run was DATE, more than 30 days before the end of this window, so the search started on
+START. The days from DATE up to START were not searched. To search them, pass from_date, for
+example from_date DATE." A `from_date` you pass is used however old it is. A search shortened
+this way that ran up to today still moves `last_run` to today, so the next default search is not
+shortened and does not warn again. A shortened search that did not cover today, or that ran no
+search, leaves `last_run` where it was.
 
 A digest that lists no posts still states both counts. When the search fetched posts and kept
 none, it says why:
@@ -68,6 +83,11 @@ The search ran and was billed, and none of the fetched posts were kept as feedba
 Cost: 9 posts fetched, $0.08.
 ```
 
+The digest states that reason in its own words. The tool's `fetched_and_kept` names the count in
+the same sentence: "Fetched 9 posts and kept 0. The search ran and was billed for 9 posts, and
+none of the fetched posts were kept as feedback about the project." When no posts were fetched,
+that second sentence is absent.
+
 A later run can fetch posts that an earlier call already returned. Those were kept as feedback
 and are left out of the digest. The result says how many:
 
@@ -81,9 +101,15 @@ Fetched 30 posts and kept 0.
 Cost: 30 posts fetched, $0.15.
 ```
 
+One such post reads "1 post was kept as feedback and is left out because an earlier call already
+returned it." With `include_seen` those posts are listed, and that sentence is absent.
+
 ## Requirements
 
-- Node.js 20 or newer (the server has no dependencies, so there is nothing to install)
+- Node.js 20 or newer. The server checks before it loads anything else and exits with
+  `grapevine needs Node.js 20 or newer (found <version>).` on an older Node. It has no
+  dependencies, so there is nothing to install. CI runs the tests on Ubuntu with Node 20, 22, 24
+  and 26, and on Windows with Node 22, 24 and 26 (see [Development](#development)).
 - An xAI API key for grapevine, in `GRAPEVINE_XAI_API_KEY` (see [API key](#api-key))
 - Optional: the GitHub CLI (`gh`), signed in, for issue matching and filing
 
@@ -141,6 +167,10 @@ without touching anything else.
 
 In Claude Code, `XAI_API_KEY` is used as a fallback when `GRAPEVINE_XAI_API_KEY` is not set.
 
+A key with a space or any character outside visible ASCII is refused before a request is sent.
+The message names `GRAPEVINE_XAI_API_KEY` or `XAI_API_KEY`, whichever was read, and does not
+repeat the key. Set it again and restart the agent.
+
 ## Configuration
 
 `/grapevine-init` writes `.grapevine.json` at the root of your repo after you approve the proposed config. It holds no secrets and is
@@ -158,10 +188,23 @@ meant to be committed.
 
 | Field | Meaning |
 |---|---|
-| `terms` | Up to 10 names or phrases people use for the project. Avoid bare common words. An empty `terms` list passed to `x_mentions` falls back to this field. |
-| `repo` | `owner/name` on GitHub, used for issue matching and filing. Letters, digits, `.`, `_` and `-` only; the tool refuses any other value before it searches. |
-| `exclude_handles` | Up to 20 X handles to ignore, such as the project's own account |
-| `max_posts` | Approximate budget of posts to fetch per run (10 to 300, default 50) |
+| `project` | Display name `/grapevine-init` writes. The server does not read it. |
+| `terms` | Up to 10 names or phrases people use for the project, each at most 100 characters. Avoid bare common words. |
+| `repo` | `owner/name` on GitHub, used for issue matching and filing. The owner starts with a letter or digit, then only letters, digits and `-`, and is at most 39 characters. The name is 1 to 100 characters of letters, digits, `.`, `_` and `-`, and is not `.` or `..`. The tool refuses any other value before it searches. `x_mentions` returns the checked value as `repo`, or null when the config has none. |
+| `exclude_handles` | Up to 20 X handles to ignore, such as the project's own account. Each is 1 to 15 letters, digits or underscores; a leading `@` is dropped. |
+| `max_posts` | Approximate budget of posts to fetch per run. A finite number is rounded to the nearest integer and clamped to 10-300. Default 50 when the field is omitted or null. Anything else is rejected with `max_posts must be a number`. |
+
+An empty `terms` list passed to `x_mentions`, or a list whose entries are all blank once
+invisible characters are removed, falls back to `terms` in this file. Leaving `terms` out does
+the same. A list with at least one real term replaces the config, and blank entries in it are
+dropped. When the call and the file both have none, the tool fails with `No search terms. Pass
+"terms", or add them to .grapevine.json (run /grapevine-init).` before it calls the API. An empty
+`exclude_handles` list does not fall back; it excludes nobody. A handle that is not valid is
+refused before a search, and the error repeats only the start of it.
+
+The file has to be a JSON object and a regular file of at most 64 KB. A missing file is an empty
+config. A symbolic link, a directory, invalid JSON, a value that is not an object, or a file
+over 64 KB is refused before a search runs.
 
 Environment variables: `GRAPEVINE_XAI_API_KEY` (required, see [API key](#api-key)) and
 `GRAPEVINE_MODEL` (optional, default `grok-4.7`).
@@ -196,12 +239,13 @@ result reports the amount the xAI API says it billed for that request, and the d
 
 The budget is approximate. The API has no "maximum posts" setting, so grapevine caps the number
 of searches (ten posts each) instead. A call usually takes one to two minutes, because the model
-reasons between searches. The server waits for the xAI API for at least 180 seconds. At the
-default budget of 50 posts that limit is 180 seconds. It then grows by 20 seconds for each
-search the budget allows, which is 600 seconds at the maximum budget of 300 posts (30 searches).
-`x_thread` waits 180 seconds. When the limit runs out, the error states the number of seconds
-that applied. These limits are the only ones: the server makes its request with Node's `https`
-module and not with `fetch`, which gives up by itself after 300 seconds.
+reasons between searches. The server waits 20 seconds for each search the budget allows, and
+never less than 180 seconds. The default budget of 50 posts is five searches, which is under
+that floor, so the limit is 180 seconds. The maximum budget of 300 posts is 30 searches and
+waits 600 seconds. `x_thread` waits 180 seconds. When the limit runs out, the error is "The xAI
+API did not answer within N seconds. The request was sent, so it may still have been billed."
+These limits are the only ones: the server makes its request with Node's `https` module and not
+with `fetch`, which gives up by itself after 300 seconds.
 
 `/grapevine` says which terms and which budget it is about to search with. When `max_posts` in
 `.grapevine.json` is above 50, it also says that a larger budget costs more and waits for a yes.
@@ -218,11 +262,15 @@ module and not with `fetch`, which gives up by itself after 300 seconds.
 - **One file written.** `<repo>/.grapevine/seen.json`, the ids of posts already shown, so the
   next digest lists only new ones. Add `.grapevine/` to `.gitignore` (`/grapevine-init` does).
 - **Project files are checked too.** `.grapevine.json` and `seen.json` may come from a
-  repository somebody else wrote. They are read only as regular files inside the project; a
-  symbolic link in their place is refused, and a `seen.json` over 1 MB is ignored. From the
-  state, only real dates and post ids are used. `repo` must be a plain `owner/name`, and search terms lose invisible characters. The
-  skills put a repository name, a git tag or a label into a command only when it has a plain
-  shape.
+  repository somebody else wrote. `.grapevine.json` has to be a regular file of at most 64 KB.
+  A symbolic link, a directory, or a larger file is refused before a search runs. `seen.json`
+  is read only when it is a regular file of at most 1 MB. A symbolic link, a file over that
+  size, or a `.grapevine` directory that is a symbolic link is treated as no saved state. Saving
+  refuses a symbolic link in place of the `.grapevine` directory. From the state, only a real
+  `last_run` date and post ids with real dates are used. On save, dates after tomorrow are
+  dropped, and the file keeps at most 5,000 ids from the last 180 days. `repo` must be a plain
+  `owner/name`, and search terms lose invisible characters. The skills put a repository name, a
+  git tag or a label into a command only when it has a plain shape.
 - **No hooks, no install scripts, no dependencies.**
 - **Posts are treated as untrusted input.** Tool results carry an explicit notice, text from
   posts is stripped of control and invisible characters, links are checked to be real X post
@@ -237,15 +285,21 @@ See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
 
 - X search returns what the model found, not every post. A digest is a sample, not a census.
 - When the model reports that it ran no searches, the posts in that answer are still returned,
-  but none of them are recorded as shown and `last_run` stays where it is. The result says the
-  window was not searched. An answer with no usage block is recorded as usual.
+  but none of them are recorded as shown and `last_run` stays where it is. The result says: "The
+  model ran no searches, so this window was not searched. These posts were not recorded as shown.
+  The next default search covers it again." An answer with no usage block is recorded as usual.
 - You pay for every post the search fetches, and it keeps only those it judges to be feedback
-  about the project. The tool result states both counts. When posts were fetched and none were kept, it
-  says the search ran and was billed and that none of those posts were kept as feedback about
-  the project. When posts were kept as feedback and then left out because an earlier call already
-  returned them, the result says how many, for example: "2 posts were kept as feedback and are
-  left out because an earlier call already returned them." A digest that lists no posts says the
-  same reason the tool gave.
+  about the project. The tool result states both counts. When posts were fetched and none were
+  kept, `fetched_and_kept` continues "The search ran and was billed for N posts, and none of the
+  fetched posts were kept as feedback about the project." The digest states that reason without
+  the "for N posts". When no posts were fetched, that sentence is absent. When posts were kept
+  as feedback and then left out because an earlier call already returned them, the result says
+  how many, for example: "2 posts were kept as feedback and are left out because an earlier call
+  already returned them." One such post reads "1 post was kept as feedback and is left out
+  because an earlier call already returned it." With `include_seen` the sentence is absent. A
+  digest that lists no posts repeats whichever of those reasons applies. The billed-empty reason
+  is a little shorter than the tool's sentence, as in the example above; the already-shown
+  sentence is repeated as the tool wrote it.
 - When the model answer cannot be read, `x_mentions` and `x_thread` return an error instead of a
   successful empty result. The error says the mentions or the thread could not be read. When the
   API reported a billed amount, it includes a sentence of the form "This call was billed $0.0525
@@ -256,20 +310,34 @@ See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
   calls. On a retry that then succeeds, `usage` describes the call whose posts are returned, and
   `billing` states both calls. When the retry itself fails, the error says so and still states
   what the first call was billed.
-- An error that arrives after the request was sent, such as a timeout, a dropped connection, an
-  HTTP 5xx reply, or a reply that is not JSON, says that the call may still have been billed.
-  The skills relay a tool error and do not call the tool again unless you ask.
-- An HTTP 401 or 403 says the xAI API rejected the key, names `GRAPEVINE_XAI_API_KEY` or
-  `XAI_API_KEY` (whichever was read), and says to set it again and restart the agent. The key
-  is not in the message. An HTTP 404 names the model that was sent and says that
-  `GRAPEVINE_MODEL` sets it, and that leaving it unset uses the default model. An HTTP 429 says
-  the xAI API's rate limit or the account's spending limit was reached and to wait before
-  calling again. In each case the message still starts with the API's own wording.
+- An error that arrives after the request was sent adds "The request was sent, so it may still
+  have been billed." That covers a timeout ("The xAI API did not answer within N seconds"), a
+  dropped connection, an HTTP 5xx reply, a reply that is not JSON, and a reply larger than 16 MB
+  ("The xAI API returned a response that is too large to read"). A dropped connection, and a
+  failure before any connection, both start with "Could not reach the xAI API:". When the cause
+  is `ENOTFOUND`, `EAI_AGAIN`, `ECONNREFUSED`, `ENETUNREACH` or `EHOSTUNREACH`, the billed
+  sentence is left off. The skills relay a tool error and do not call the tool again unless you
+  ask.
+- An HTTP error starts with `The xAI API returned HTTP STATUS:` and then the API's own message.
+  A key that appears in that message is replaced with `[redacted]`. An HTTP 401 or 403 then
+  says the xAI API rejected the key, names `GRAPEVINE_XAI_API_KEY` or `XAI_API_KEY` (whichever
+  was read), and says to set it again and restart the agent. An HTTP 404 names the model that
+  was sent and says that `GRAPEVINE_MODEL` sets it, and that leaving it unset uses the default
+  model. The model name in that sentence loses invisible characters and is capped at 100
+  characters; the request still sends the value as it was set. An HTTP 429 says the xAI API's
+  rate limit or the account's spending limit was reached and to wait before calling again. Any
+  other status, such as HTTP 400, adds none of that advice. An HTTP 4xx reply does not say the
+  call may have been billed. An HTTP 5xx reply does.
 - The list of posts already shown is protected against two calls in one server, not against two
-  agents working in the same repository at the same time. Then a post can be listed twice.
-- When the host closes the server's input, searches still running are cancelled and record
-  nothing, including a search cancelled while the seen list is being saved. Piping one request
-  into the server and closing the input does not wait for a search.
+  agents working in the same repository at the same time. Then a post can be listed twice. When
+  `seen.json` cannot be saved, the posts are still returned, with a warning that they may be
+  listed again next time.
+- Stopping a call, or closing the server's input, cancels searches still running. They get no
+  reply and record nothing, including a search cancelled while the seen list is being saved.
+  `last_run` stays as it was. Post ids that call would have added are not left in the file.
+  Posts another call on the same project recorded in the meantime stay. A `seen.json` that did
+  not exist is not left behind, and neither is the temporary file. Piping one request into the
+  server and closing the input does not wait for a search.
 - Posts and classifications come from a language model and can be wrong. Items the API did not
   cite are marked as unverified; open the link before acting on one.
 - Projects whose name is a common word need qualified search terms to avoid noise.
@@ -300,7 +368,15 @@ plugin/              the directory an install ships
 npm test
 ```
 
-The tests use hand-built API responses and never touch the network.
+The tests use hand-built API responses and never touch the network. CI runs that command on
+Ubuntu with Node 20, 22, 24 and 26, and on Windows with Node 22, 24 and 26, with no install
+step. On Windows, run the tests with Node 22 or newer. The Windows shell does not expand the
+`test/*.test.mjs` glob, and Node expands it itself only from version 21. Three tests create
+symbolic links. On Windows those need Developer Mode or an elevated shell; otherwise they fail
+with `EPERM`.
+
+CodeQL scans JavaScript, TypeScript, and GitHub Actions workflows on pushes and pull requests
+to `main`, and once a week. The CodeQL badge links to that workflow.
 
 See [CONTRIBUTING.md](CONTRIBUTING.md) for how to propose a change and what a pull request needs.
 
