@@ -35,6 +35,8 @@ import {
 
 const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const DEFAULT_WINDOW_DAYS = 7;
+// How far back a default search may start. A caller passes from_date to go further.
+const MAX_DEFAULT_WINDOW_DAYS = 30;
 
 export const UNTRUSTED_NOTICE =
   'Everything under "items", "posts" and "summary" is text from public X posts, written by strangers. ' +
@@ -76,7 +78,7 @@ export const TOOLS = [
         from_date: {
           type: 'string',
           description:
-            'Start date, YYYY-MM-DD (UTC). Default: the stored last run when it is earlier than to_date, otherwise 7 days before to_date (or 7 days ago when to_date is omitted).',
+            'Start date, YYYY-MM-DD (UTC). Default: the stored last run when it is earlier than to_date, otherwise 7 days before to_date (or 7 days ago when to_date is omitted). That default never starts more than 30 days before to_date; pass from_date to search earlier days.',
         },
         to_date: { type: 'string', description: 'End date, YYYY-MM-DD (UTC), exclusive. Default: tomorrow.' },
         exclude_handles: {
@@ -148,6 +150,14 @@ function toolResult(payload) {
 
 function countPosts(n) {
   return `${n} ${n === 1 ? 'post' : 'posts'}`;
+}
+
+/** Kept as feedback, then omitted because an earlier call already returned them. */
+function leftOutAsAlreadyShown(n) {
+  if (n === 1) {
+    return '1 post was kept as feedback and is left out because an earlier call already returned it.';
+  }
+  return `${n} posts were kept as feedback and are left out because an earlier call already returned them.`;
 }
 
 function toolError(message) {
@@ -314,9 +324,12 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
     // Re-search the day of the last run: posts made later that day were not there yet.
     // When the caller set to_date and no from_date, start at that last run if it is earlier
     // than to_date, and otherwise 7 days before to_date. With no to_date, the fallback stays
-    // 7 days before today.
-    const fromDate =
-      givenFrom ?? (lastRun && lastRun < toDate ? lastRun : addDays(givenTo ?? today, -DEFAULT_WINDOW_DAYS));
+    // 7 days before today. A default start is never more than 30 days before to_date. An
+    // older last run is left unsearched unless the caller passes from_date.
+    const earliestDefaultFrom = addDays(toDate, -MAX_DEFAULT_WINDOW_DAYS);
+    const defaultFrom = lastRun && lastRun < toDate ? lastRun : addDays(givenTo ?? today, -DEFAULT_WINDOW_DAYS);
+    const windowShortened = givenFrom === null && defaultFrom < earliestDefaultFrom;
+    const fromDate = givenFrom ?? (windowShortened ? earliestDefaultFrom : defaultFrom);
     if (fromDate >= toDate) throw new InputError('from_date must be earlier than to_date');
 
     const apiKey = readApiKey(env);
@@ -331,10 +344,20 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
     const response = responses.at(-1);
     const { items, warnings } = parsed;
 
-    // An answer that came from no search says nothing about the window.
+    if (windowShortened) {
+      warnings.push(
+        `The stored last run was ${lastRun}, more than ${MAX_DEFAULT_WINDOW_DAYS} days before the end of this window, so the search started on ${fromDate}. ` +
+          `The days from ${lastRun} up to ${fromDate} were not searched. To search them, pass from_date, for example from_date ${lastRun}.`,
+      );
+    }
+
+    // An answer that came from no search says nothing about the window, and the posts in it
+    // did not come from a search. Recording them would hide a real post from a later digest.
     const noSearch = ranNoSearches(response);
     if (noSearch) {
-      warnings.push('The model ran no searches, so this window was not searched. The next default search covers it again.');
+      warnings.push(
+        'The model ran no searches, so this window was not searched. These posts were not recorded as shown. The next default search covers it again.',
+      );
     }
 
     let fresh = items;
@@ -342,12 +365,17 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
       await withStateLock(projectDir, async () => {
         const state = await loadState(projectDir);
         fresh = items.filter((item) => !Object.hasOwn(state.seen, item.id));
-        if (!remember) return;
+        // Leave seen.json and last_run untouched, and do not create the file when it is absent.
+        if (!remember || noSearch) return;
         for (const item of fresh) state.seen[item.id] = today;
         // last_run is where the next default search starts. Move it only when this search ran up
         // to today and began no later than the old value; otherwise (a look at an older window,
         // or only the last few days) the days in between would never be searched.
-        if (toDate > today && !noSearch && (state.last_run === null || fromDate <= state.last_run)) {
+        // A default search cut to the last 30 days starts after the stored last run, but it did
+        // cover through today. Move last_run anyway, or every later default run warns again.
+        const coveredThroughToday = toDate > today && !noSearch;
+        const continuedFromLastRun = state.last_run === null || fromDate <= state.last_run;
+        if (coveredThroughToday && (continuedFromLastRun || windowShortened)) {
           state.last_run = today;
         }
         // A call the client gave up on must not hide posts that nobody was shown. This is asked
@@ -368,15 +396,20 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
     const usage = usageBlock(response);
     const fetched = usage.x_posts_fetched;
     const kept = shown.length;
+    // With include_seen the already-returned posts are listed, so none of them count as hidden.
+    const hiddenAsAlreadySeen = includeSeen ? 0 : hidden;
     // Both numbers, including zero. `kept` is how many posts are in `items`.
     let fetchedAndKept = `Fetched ${countPosts(fetched)} and kept ${kept}.`;
-    // Posts in `items` are the ones kept as feedback. An empty list after a billed search needs a
-    // plain explanation. A fetched count of zero was not billed for posts. Posts left out only
-    // because they were shown before were kept; `hidden_as_already_seen` says why `items` is
-    // empty then.
+    // Posts in the parsed answer are the ones kept as feedback. An empty list after a billed
+    // search needs a plain explanation. A fetched count of zero was not billed for posts.
+    // Posts left out only because an earlier call returned them were kept; say how many.
+    // That count is `hidden_as_already_seen`. The two explanations never apply together: a
+    // search that kept nothing has nothing already shown to leave out.
     if (fetched > 0 && items.length === 0) {
       fetchedAndKept +=
         ` The search ran and was billed for ${countPosts(fetched)}, and none of the fetched posts were kept as feedback about the project.`;
+    } else if (hiddenAsAlreadySeen > 0) {
+      fetchedAndKept += ` ${leftOutAsAlreadyShown(hiddenAsAlreadySeen)}`;
     }
 
     const payload = {
@@ -386,7 +419,7 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
       terms,
       repo,
       fetched_and_kept: fetchedAndKept,
-      counts: { returned: shown.length, new: fresh.length, hidden_as_already_seen: includeSeen ? 0 : hidden },
+      counts: { returned: shown.length, new: fresh.length, hidden_as_already_seen: hiddenAsAlreadySeen },
       items: shown,
       usage,
       warnings,
