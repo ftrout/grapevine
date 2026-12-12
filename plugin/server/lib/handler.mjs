@@ -150,6 +150,14 @@ function countPosts(n) {
   return `${n} ${n === 1 ? 'post' : 'posts'}`;
 }
 
+/** Kept as feedback, then omitted because an earlier call already returned them. */
+function leftOutAsAlreadyShown(n) {
+  if (n === 1) {
+    return '1 post was kept as feedback and is left out because an earlier call already returned it.';
+  }
+  return `${n} posts were kept as feedback and are left out because an earlier call already returned them.`;
+}
+
 function toolError(message) {
   return { content: [{ type: 'text', text: message }], isError: true };
 }
@@ -372,15 +380,20 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
     const usage = usageBlock(response);
     const fetched = usage.x_posts_fetched;
     const kept = shown.length;
+    // With include_seen the already-returned posts are listed, so none of them count as hidden.
+    const hiddenAsAlreadySeen = includeSeen ? 0 : hidden;
     // Both numbers, including zero. `kept` is how many posts are in `items`.
     let fetchedAndKept = `Fetched ${countPosts(fetched)} and kept ${kept}.`;
-    // Posts in `items` are the ones kept as feedback. An empty list after a billed search needs a
-    // plain explanation. A fetched count of zero was not billed for posts. Posts left out only
-    // because they were shown before were kept; `hidden_as_already_seen` says why `items` is
-    // empty then.
+    // Posts in the parsed answer are the ones kept as feedback. An empty list after a billed
+    // search needs a plain explanation. A fetched count of zero was not billed for posts.
+    // Posts left out only because an earlier call returned them were kept; say how many.
+    // That count is `hidden_as_already_seen`. The two explanations never apply together: a
+    // search that kept nothing has nothing already shown to leave out.
     if (fetched > 0 && items.length === 0) {
       fetchedAndKept +=
         ` The search ran and was billed for ${countPosts(fetched)}, and none of the fetched posts were kept as feedback about the project.`;
+    } else if (hiddenAsAlreadySeen > 0) {
+      fetchedAndKept += ` ${leftOutAsAlreadyShown(hiddenAsAlreadySeen)}`;
     }
 
     const payload = {
@@ -390,7 +403,7 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
       terms,
       repo,
       fetched_and_kept: fetchedAndKept,
-      counts: { returned: shown.length, new: fresh.length, hidden_as_already_seen: includeSeen ? 0 : hidden },
+      counts: { returned: shown.length, new: fresh.length, hidden_as_already_seen: hiddenAsAlreadySeen },
       items: shown,
       usage,
       warnings,

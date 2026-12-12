@@ -183,6 +183,72 @@ test('x_mentions notes that a billed search kept no posts, unless the answer cou
   assert.doesNotMatch(hidden.fetched_and_kept, /none of the fetched posts were kept as feedback/);
 });
 
+test('x_mentions says how many kept posts were left out because an earlier call returned them', async (t) => {
+  const dir = await tempDir(t);
+  const usage = { x_search_calls: 1, x_posts_fetched: 30, x_users_fetched: 0 };
+  const same = fakeResponse({
+    payload: { items: [post(1), post(2)] },
+    citedUrls: [post(1).url, post(2).url],
+    usage,
+  });
+  const { fetchImpl } = fakeFetch(same);
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+  const run = () => handle(call('x_mentions', { project_dir: dir, terms: ['acme'] }));
+
+  const first = payloadOf(await run());
+  assert.equal(first.counts.hidden_as_already_seen, 0);
+  assert.doesNotMatch(first.fetched_and_kept, /left out because an earlier call/);
+
+  const second = payloadOf(await run());
+  assert.equal(second.items.length, 0);
+  assert.equal(second.counts.hidden_as_already_seen, 2);
+  assert.equal(
+    second.fetched_and_kept,
+    'Fetched 30 posts and kept 0. 2 posts were kept as feedback and are left out because an earlier call already returned them.',
+  );
+  assert.doesNotMatch(second.fetched_and_kept, /none of the fetched posts were kept as feedback/);
+});
+
+test('x_mentions states already-shown posts when the second answer also lists a new post', async (t) => {
+  const dir = await tempDir(t);
+  const usage = { x_search_calls: 1, x_posts_fetched: 9, x_users_fetched: 0 };
+  const { fetchImpl } = fakeFetch(
+    fakeResponse({ payload: { items: [post(1)] }, usage }),
+    fakeResponse({ payload: { items: [post(1), post(2)] }, citedUrls: [post(2).url], usage }),
+  );
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+  const run = () => handle(call('x_mentions', { project_dir: dir, terms: ['acme'] }));
+
+  await run();
+  const second = payloadOf(await run());
+  assert.deepEqual(second.items.map((item) => item.id), [idOf(2)]);
+  assert.equal(second.counts.hidden_as_already_seen, 1);
+  assert.match(second.fetched_and_kept, /Fetched 9 posts and kept 1\./);
+  const stated = Number(second.fetched_and_kept.match(/(\d+) posts? (?:was|were) kept as feedback/)[1]);
+  assert.equal(stated, second.counts.hidden_as_already_seen);
+  assert.match(
+    second.fetched_and_kept,
+    /1 post was kept as feedback and is left out because an earlier call already returned it\./,
+  );
+  assert.doesNotMatch(second.fetched_and_kept, /none of the fetched posts were kept as feedback/);
+});
+
+test('x_mentions with include_seen does not say posts were left out as already shown', async (t) => {
+  const dir = await tempDir(t);
+  const usage = { x_search_calls: 1, x_posts_fetched: 30, x_users_fetched: 0 };
+  const same = fakeResponse({ payload: { items: [post(1), post(2)] }, usage });
+  const { fetchImpl } = fakeFetch(same);
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+  await handle(call('x_mentions', { project_dir: dir, terms: ['acme'] }));
+  const shown = payloadOf(
+    await handle(call('x_mentions', { project_dir: dir, terms: ['acme'], include_seen: true })),
+  );
+  assert.equal(shown.counts.hidden_as_already_seen, 0);
+  assert.deepEqual(shown.items.map((item) => item.id), [idOf(1), idOf(2)]);
+  assert.equal(shown.fetched_and_kept, 'Fetched 30 posts and kept 2.');
+  assert.doesNotMatch(shown.fetched_and_kept, /left out because an earlier call/);
+});
+
 test('x_mentions uses .grapevine.json defaults and hides posts it already returned', async (t) => {
   const dir = await tempDir(t);
   await writeFile(
@@ -843,6 +909,35 @@ test('when the retry fails, the error still says what the first call was billed'
   const text = response.result.content[0].text;
   assert.match(text, /The xAI API did not report a billed amount for the first call\. The estimated search fee is \$0\.02\./);
   assert.match(text, /The retry failed: Could not reach the xAI API: socket hang up/);
+});
+
+test('when a retry fails with a dropped connection or an HTTP 5xx, the error keeps the first bill and warns about the retry', async () => {
+  const warning = 'The request was sent, so it may still have been billed.';
+  const retries = [
+    [
+      Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+      `The retry failed: Could not reach the xAI API: socket hang up (ECONNRESET). ${warning}`,
+    ],
+    [
+      { status: 504, json: { error: { message: 'gateway timeout' } } },
+      `The retry failed: The xAI API returned HTTP 504: gateway timeout. ${warning}`,
+    ],
+  ];
+  for (const [retryFailure, retryText] of retries) {
+    for (const [name, args, lead] of [
+      ['x_mentions', { terms: ['acme'], retry_on_unreadable: true }, /^The mentions could not be read\./],
+      ['x_thread', { url: `https://x.com/dev_1/status/${idOf(1)}`, retry_on_unreadable: true }, /^The thread could not be read\./],
+    ]) {
+      const { fetchImpl, calls } = fakeFetch(unread(5, 525000000), retryFailure);
+      const response = await createHandler({ env: ENV, fetchImpl, now: NOW })(call(name, args));
+      const text = response.result.content[0].text;
+      assert.equal(response.result.isError, true, name);
+      assert.equal(calls.length, 2, `${name} retried once`);
+      assert.match(text, lead);
+      assert.match(text, /The first call was billed \$0\.0525 for 5 posts fetched\./);
+      assert.equal(text.includes(retryText), true, text);
+    }
+  }
 });
 
 test('a tools/call sent as a notification is not run', async () => {

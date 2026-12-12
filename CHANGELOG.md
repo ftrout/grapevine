@@ -27,6 +27,10 @@
   what the first call was billed.
 - `x_mentions` states how many posts were fetched and how many were kept (`fetched_and_kept`),
   and the last day the search covers (`window.last_day`).
+- When kept posts are left out because an earlier call already returned them, `fetched_and_kept`
+  says how many. That number is `counts.hidden_as_already_seen`. With `include_seen` the sentence
+  is absent. It does not appear together with the note that a billed search kept no posts as
+  feedback.
 - Requests ask for the answer in a JSON schema (`text.format`). The prompts no longer repeat
   that shape, which saved input tokens on every model turn; what `confidence` and `role` mean is
   now in the schema.
@@ -45,6 +49,9 @@
   links. The config must be a regular file of at most 64 KB.
 - A timeout, and a reply that is not JSON, say that the request was sent and may still have been
   billed.
+- A dropped connection, such as a reset or a broken pipe, and an HTTP 5xx reply say that the
+  request was sent and may still have been billed. A failure that shows the connection was never
+  made, such as `ENOTFOUND`, does not. An HTTP 4xx reply does not either.
 - The xAI key is removed from an HTTP error body that repeats it.
 - A `tools/call` sent without an id is not run.
 - When the usage block reports that no search ran, `last_run` stays where it is, no post id
