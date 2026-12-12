@@ -183,6 +183,72 @@ test('x_mentions notes that a billed search kept no posts, unless the answer cou
   assert.doesNotMatch(hidden.fetched_and_kept, /none of the fetched posts were kept as feedback/);
 });
 
+test('x_mentions says how many kept posts were left out because an earlier call returned them', async (t) => {
+  const dir = await tempDir(t);
+  const usage = { x_search_calls: 1, x_posts_fetched: 30, x_users_fetched: 0 };
+  const same = fakeResponse({
+    payload: { items: [post(1), post(2)] },
+    citedUrls: [post(1).url, post(2).url],
+    usage,
+  });
+  const { fetchImpl } = fakeFetch(same);
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+  const run = () => handle(call('x_mentions', { project_dir: dir, terms: ['acme'] }));
+
+  const first = payloadOf(await run());
+  assert.equal(first.counts.hidden_as_already_seen, 0);
+  assert.doesNotMatch(first.fetched_and_kept, /left out because an earlier call/);
+
+  const second = payloadOf(await run());
+  assert.equal(second.items.length, 0);
+  assert.equal(second.counts.hidden_as_already_seen, 2);
+  assert.equal(
+    second.fetched_and_kept,
+    'Fetched 30 posts and kept 0. 2 posts were kept as feedback and are left out because an earlier call already returned them.',
+  );
+  assert.doesNotMatch(second.fetched_and_kept, /none of the fetched posts were kept as feedback/);
+});
+
+test('x_mentions states already-shown posts when the second answer also lists a new post', async (t) => {
+  const dir = await tempDir(t);
+  const usage = { x_search_calls: 1, x_posts_fetched: 9, x_users_fetched: 0 };
+  const { fetchImpl } = fakeFetch(
+    fakeResponse({ payload: { items: [post(1)] }, usage }),
+    fakeResponse({ payload: { items: [post(1), post(2)] }, citedUrls: [post(2).url], usage }),
+  );
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+  const run = () => handle(call('x_mentions', { project_dir: dir, terms: ['acme'] }));
+
+  await run();
+  const second = payloadOf(await run());
+  assert.deepEqual(second.items.map((item) => item.id), [idOf(2)]);
+  assert.equal(second.counts.hidden_as_already_seen, 1);
+  assert.match(second.fetched_and_kept, /Fetched 9 posts and kept 1\./);
+  const stated = Number(second.fetched_and_kept.match(/(\d+) posts? (?:was|were) kept as feedback/)[1]);
+  assert.equal(stated, second.counts.hidden_as_already_seen);
+  assert.match(
+    second.fetched_and_kept,
+    /1 post was kept as feedback and is left out because an earlier call already returned it\./,
+  );
+  assert.doesNotMatch(second.fetched_and_kept, /none of the fetched posts were kept as feedback/);
+});
+
+test('x_mentions with include_seen does not say posts were left out as already shown', async (t) => {
+  const dir = await tempDir(t);
+  const usage = { x_search_calls: 1, x_posts_fetched: 30, x_users_fetched: 0 };
+  const same = fakeResponse({ payload: { items: [post(1), post(2)] }, usage });
+  const { fetchImpl } = fakeFetch(same);
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+  await handle(call('x_mentions', { project_dir: dir, terms: ['acme'] }));
+  const shown = payloadOf(
+    await handle(call('x_mentions', { project_dir: dir, terms: ['acme'], include_seen: true })),
+  );
+  assert.equal(shown.counts.hidden_as_already_seen, 0);
+  assert.deepEqual(shown.items.map((item) => item.id), [idOf(1), idOf(2)]);
+  assert.equal(shown.fetched_and_kept, 'Fetched 30 posts and kept 2.');
+  assert.doesNotMatch(shown.fetched_and_kept, /left out because an earlier call/);
+});
+
 test('x_mentions uses .grapevine.json defaults and hides posts it already returned', async (t) => {
   const dir = await tempDir(t);
   await writeFile(
@@ -964,6 +1030,35 @@ test('when the retry fails, the error still says what the first call was billed'
   assert.match(text, /The retry failed: Could not reach the xAI API: socket hang up/);
 });
 
+test('when a retry fails with a dropped connection or an HTTP 5xx, the error keeps the first bill and warns about the retry', async () => {
+  const warning = 'The request was sent, so it may still have been billed.';
+  const retries = [
+    [
+      Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+      `The retry failed: Could not reach the xAI API: socket hang up (ECONNRESET). ${warning}`,
+    ],
+    [
+      { status: 504, json: { error: { message: 'gateway timeout' } } },
+      `The retry failed: The xAI API returned HTTP 504: gateway timeout. ${warning}`,
+    ],
+  ];
+  for (const [retryFailure, retryText] of retries) {
+    for (const [name, args, lead] of [
+      ['x_mentions', { terms: ['acme'], retry_on_unreadable: true }, /^The mentions could not be read\./],
+      ['x_thread', { url: `https://x.com/dev_1/status/${idOf(1)}`, retry_on_unreadable: true }, /^The thread could not be read\./],
+    ]) {
+      const { fetchImpl, calls } = fakeFetch(unread(5, 525000000), retryFailure);
+      const response = await createHandler({ env: ENV, fetchImpl, now: NOW })(call(name, args));
+      const text = response.result.content[0].text;
+      assert.equal(response.result.isError, true, name);
+      assert.equal(calls.length, 2, `${name} retried once`);
+      assert.match(text, lead);
+      assert.match(text, /The first call was billed \$0\.0525 for 5 posts fetched\./);
+      assert.equal(text.includes(retryText), true, text);
+    }
+  }
+});
+
 test('a tools/call sent as a notification is not run', async () => {
   const { fetchImpl, calls } = fakeFetch(fakeResponse({ payload: { items: [post(1)] } }));
   const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
@@ -991,6 +1086,95 @@ test('last_run stays where it is when the answer came from no search', async (t)
   const silent = payloadOf(await handle(call('x_mentions', { project_dir: dir, terms: ['a'] })));
   assert.doesNotMatch(silent.warnings.join(' '), /ran no searches/, 'a response with no usage block says nothing either way');
   assert.equal((await readSeen(dir)).last_run, '2026-12-05');
+});
+
+const noSearchAnswer = (items, citedUrls = []) =>
+  fakeResponse({
+    payload: { items },
+    citedUrls,
+    usage: { x_search_calls: 0, x_posts_fetched: 0, x_users_fetched: 0 },
+  });
+
+test('a no-search answer adds no post id and does not create seen.json', async (t) => {
+  const missing = await tempDir(t);
+  const existing = await tempDir(t);
+  await mkdir(path.join(existing, '.grapevine'));
+  const before = { version: 1, last_run: '2026-12-01', seen: { [idOf(9)]: '2026-11-30' } };
+  await writeFile(seenFile(existing), `${JSON.stringify(before, null, 2)}\n`);
+  const rawBefore = await readFile(seenFile(existing), 'utf8');
+  const { fetchImpl } = fakeFetch(noSearchAnswer([post(1), post(2)]), noSearchAnswer([post(1), post(2)]));
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+
+  await handle(call('x_mentions', { project_dir: missing, terms: ['a'] }));
+  await assert.rejects(readFile(seenFile(missing)), { code: 'ENOENT' });
+
+  await handle(call('x_mentions', { project_dir: existing, terms: ['a'] }));
+  const state = await readSeen(existing);
+  assert.equal(state.last_run, '2026-12-01');
+  assert.deepEqual(state.seen, { [idOf(9)]: '2026-11-30' });
+  assert.equal(Object.hasOwn(state.seen, idOf(1)), false);
+  assert.equal(Object.hasOwn(state.seen, idOf(2)), false);
+  assert.equal(await readFile(seenFile(existing), 'utf8'), rawBefore);
+});
+
+test('a no-search answer still returns its posts and warns they were not recorded', async () => {
+  const { fetchImpl } = fakeFetch(noSearchAnswer([post(1), post(2)], [post(1).url]));
+  const payload = payloadOf(
+    await createHandler({ env: ENV, fetchImpl, now: NOW })(call('x_mentions', { terms: ['a'] })),
+  );
+  assert.deepEqual(
+    payload.items.map((item) => [item.id, item.verified]),
+    [
+      [idOf(1), true],
+      [idOf(2), false],
+    ],
+  );
+  const warnings = payload.warnings.join(' ');
+  assert.match(warnings, /The model ran no searches/);
+  assert.match(warnings, /These posts were not recorded as shown/);
+});
+
+test('posts already in seen.json stay hidden in a no-search answer unless include_seen is true', async (t) => {
+  const dir = await tempDir(t);
+  await mkdir(path.join(dir, '.grapevine'));
+  const before = { version: 1, last_run: '2026-12-01', seen: { [idOf(1)]: '2026-12-01' } };
+  await writeFile(seenFile(dir), `${JSON.stringify(before, null, 2)}\n`);
+  const { fetchImpl } = fakeFetch(
+    noSearchAnswer([post(1), post(2)], [post(1).url, post(2).url]),
+    noSearchAnswer([post(1), post(2)], [post(1).url, post(2).url]),
+  );
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+
+  const hidden = payloadOf(await handle(call('x_mentions', { project_dir: dir, terms: ['a'] })));
+  assert.deepEqual(hidden.items.map((item) => item.id), [idOf(2)]);
+  assert.equal(hidden.counts.hidden_as_already_seen, 1);
+
+  const shown = payloadOf(await handle(call('x_mentions', { project_dir: dir, terms: ['a'], include_seen: true })));
+  assert.deepEqual(shown.items.map((item) => item.id), [idOf(1), idOf(2)]);
+  assert.equal(shown.counts.hidden_as_already_seen, 0);
+
+  assert.deepEqual(await readSeen(dir), before);
+});
+
+test('a response with no usage block still records its posts', async (t) => {
+  const dir = await tempDir(t);
+  const noUsageBlock = fakeResponse({ payload: { items: [post(1), post(2)] }, citedUrls: [post(1).url] });
+  delete noUsageBlock.usage.server_side_tool_usage_details;
+  const { fetchImpl } = fakeFetch(noUsageBlock);
+  const payload = payloadOf(
+    await createHandler({ env: ENV, fetchImpl, now: NOW })(call('x_mentions', { project_dir: dir, terms: ['a'] })),
+  );
+  assert.deepEqual(
+    payload.items.map((item) => [item.id, item.verified]),
+    [
+      [idOf(1), true],
+      [idOf(2), false],
+    ],
+  );
+  assert.doesNotMatch(payload.warnings.join(' '), /ran no searches/);
+  const state = await readSeen(dir);
+  assert.equal(state.last_run, '2026-12-05');
+  assert.deepEqual(Object.keys(state.seen).sort(), [idOf(1), idOf(2)].sort());
 });
 
 test('tool results are JSON without indentation', async () => {

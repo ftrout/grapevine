@@ -370,20 +370,51 @@ export function timeoutMsForBudget(maxPosts) {
   return Math.max(MIN_API_TIMEOUT_MS, searchesForBudget(maxPosts) * TIMEOUT_PER_SEARCH_MS);
 }
 
-/**
- * A system error code such as ENOTFOUND, from this error or the cause Node's fetch attaches.
- * Returns null when no code is known.
- */
-function causeCode(err) {
+// This error, then the errors of an AggregateError, then the cause. A cycle is visited once.
+function errorNodes(err) {
+  const nodes = [];
   const seen = new Set();
   const pending = [err];
   while (pending.length > 0) {
     const current = pending.pop();
     if (!current || typeof current !== 'object' || seen.has(current)) continue;
     seen.add(current);
-    if (typeof current.code === 'string' && current.code) return current.code;
+    nodes.push(current);
     if (current.cause) pending.push(current.cause);
     if (Array.isArray(current.errors)) pending.push(...current.errors);
+  }
+  return nodes;
+}
+
+/**
+ * A system error code such as ENOTFOUND, from this error or the cause Node's fetch attaches.
+ * Returns null when no code is known.
+ */
+function causeCode(err) {
+  for (const node of errorNodes(err)) {
+    if (typeof node.code === 'string' && node.code) return node.code;
+  }
+  return null;
+}
+
+// DNS and routing failures happen before a connection exists, so the request was not sent.
+// A reset, a broken pipe, or any other network error can arrive after the bytes were written.
+const NOT_CONNECTED_CODES = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'];
+const NOT_CONNECTED_IN_TEXT = new RegExp(`(?:^|[^A-Za-z0-9_])(${NOT_CONNECTED_CODES.join('|')})(?![A-Za-z0-9_])`);
+
+function codeNamedIn(text) {
+  if (typeof text !== 'string') return null;
+  const match = NOT_CONNECTED_IN_TEXT.exec(text);
+  return match ? match[1] : null;
+}
+
+/** The code that shows no connection was made, or null when the request may already have been sent. */
+function notConnectedCode(err) {
+  if (typeof err === 'string') return codeNamedIn(err);
+  for (const node of errorNodes(err)) {
+    if (typeof node.code === 'string' && NOT_CONNECTED_CODES.includes(node.code)) return node.code;
+    const named = codeNamedIn(node.message);
+    if (named) return named;
   }
   return null;
 }
@@ -395,15 +426,36 @@ function redact(text, apiKey) {
 }
 
 function reachFailureMessage(err, apiKey) {
-  const code = causeCode(err);
+  // Prefer the not-connected code so the message names it even when it appears only in a cause.
+  const offline = notConnectedCode(err);
+  const code = offline ?? causeCode(err);
   let detail = err instanceof Error && err.message ? err.message : String(err ?? 'unknown error');
   if (code && !detail.includes(code)) detail = `${detail} (${code})`;
-  return `Could not reach the xAI API: ${cleanText(redact(detail, apiKey), 300)}`;
+  const message = `Could not reach the xAI API: ${cleanText(redact(detail, apiKey), 300)}`;
+  return withNote(message, offline ? '' : MAY_BE_BILLED);
 }
 
 // Added to an error that arrives after the request went out. Whether xAI bills such a request is
 // not known here, and the caller should hear that before deciding to run it again.
 const MAY_BE_BILLED = 'The request was sent, so it may still have been billed.';
+
+/** Attach a second sentence. `note` is empty when the error needs nothing after it. */
+function withNote(message, note) {
+  if (!note) return message;
+  const text = /[.!?…]$/.test(message) ? message : `${message}.`;
+  return `${text} ${note}`;
+}
+
+// A 5xx can come back after xAI has done the work. A 4xx was refused, so it gets no billing
+// warning. A note that belongs to one 4xx status is returned from here.
+function httpStatusNote(status) {
+  if (status >= 500 && status <= 599) return MAY_BE_BILLED;
+  return '';
+}
+
+function httpFailureMessage(status, detail) {
+  return withNote(`The xAI API returned HTTP ${status}: ${detail}`, httpStatusNote(status));
+}
 
 /** `signal` lets the caller abandon the request, for example when the client cancels the tool call. */
 export async function callResponses({ apiKey, body, fetchImpl = httpsFetch, timeoutMs = MIN_API_TIMEOUT_MS, signal }) {
@@ -426,10 +478,11 @@ export async function callResponses({ apiKey, body, fetchImpl = httpsFetch, time
     if (signal?.aborted) throw new CancelledError();
     // The timer is the only thing besides the caller that aborts this request.
     if (controller.signal.aborted || err?.name === 'AbortError') {
-      throw new XaiError(`The xAI API did not answer within ${Math.round(timeoutMs / 1000)} seconds. ${MAY_BE_BILLED}`);
+      const seconds = Math.round(timeoutMs / 1000);
+      throw new XaiError(withNote(`The xAI API did not answer within ${seconds} seconds`, MAY_BE_BILLED));
     }
     if (err?.code === RESPONSE_TOO_LARGE) {
-      throw new XaiError(`The xAI API returned a response that is too large to read. ${MAY_BE_BILLED}`);
+      throw new XaiError(withNote('The xAI API returned a response that is too large to read', MAY_BE_BILLED));
     }
     throw new XaiError(reachFailureMessage(err, apiKey));
   } finally {
@@ -447,11 +500,12 @@ export async function callResponses({ apiKey, body, fetchImpl = httpsFetch, time
       // keep the raw body
     }
     // An error body can repeat the key it was sent, so it is redacted before it is cut to length.
-    throw new XaiError(`The xAI API returned HTTP ${res.status}: ${cleanText(redact(String(detail), apiKey), 300)}`, res.status);
+    const detailText = cleanText(redact(String(detail), apiKey), 300);
+    throw new XaiError(httpFailureMessage(res.status, detailText), res.status);
   }
   try {
     return JSON.parse(raw);
   } catch {
-    throw new XaiError(`The xAI API returned a response that is not JSON. ${MAY_BE_BILLED}`);
+    throw new XaiError(withNote('The xAI API returned a response that is not JSON', MAY_BE_BILLED));
   }
 }

@@ -466,6 +466,109 @@ test('an error that arrives after the request was sent says the call may still h
   });
 });
 
+test('a network error after the request may have been sent ends with the billing warning', async () => {
+  const warning = 'The request was sent, so it may still have been billed.';
+  const cases = [
+    [
+      Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+      `Could not reach the xAI API: socket hang up (ECONNRESET). ${warning}`,
+    ],
+    [
+      new Error('fetch failed', { cause: Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }) }),
+      `Could not reach the xAI API: fetch failed (ECONNRESET). ${warning}`,
+    ],
+    [new Error('read ECONNRESET'), `Could not reach the xAI API: read ECONNRESET. ${warning}`],
+    [
+      Object.assign(new Error('broken pipe'), { code: 'EPIPE' }),
+      `Could not reach the xAI API: broken pipe (EPIPE). ${warning}`,
+    ],
+    [new Error('write EPIPE'), `Could not reach the xAI API: write EPIPE. ${warning}`],
+    [
+      Object.assign(new Error('connect timed out'), { code: 'ETIMEDOUT' }),
+      `Could not reach the xAI API: connect timed out (ETIMEDOUT). ${warning}`,
+    ],
+    [
+      new Error('the server closed the connection'),
+      `Could not reach the xAI API: the server closed the connection. ${warning}`,
+    ],
+  ];
+  for (const [failure, expected] of cases) {
+    const { fetchImpl } = fakeFetch(failure);
+    await assert.rejects(callResponses({ apiKey: 'test-key', body: {}, fetchImpl }), (err) => {
+      assert.ok(err instanceof XaiError);
+      assert.equal(err.message, expected);
+      assert.equal(err.message.endsWith(warning), true);
+      return true;
+    });
+  }
+});
+
+test('a network error that shows no connection was made names the code and omits the billing warning', async () => {
+  const codes = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH'];
+  const forms = [
+    [
+      'on the error',
+      (code) => Object.assign(new Error('connect failed'), { code }),
+      (code) => `Could not reach the xAI API: connect failed (${code})`,
+    ],
+    [
+      'on its cause',
+      (code) => new Error('fetch failed', { cause: { code } }),
+      (code) => `Could not reach the xAI API: fetch failed (${code})`,
+    ],
+    [
+      'only in its message',
+      (code) => new Error(`getaddrinfo ${code} api.x.ai`),
+      (code) => `Could not reach the xAI API: getaddrinfo ${code} api.x.ai`,
+    ],
+    [
+      'only in its cause message',
+      (code) => new Error('fetch failed', { cause: new Error(`getaddrinfo ${code} api.x.ai`) }),
+      (code) => `Could not reach the xAI API: fetch failed (${code})`,
+    ],
+    [
+      'on an aggregated cause',
+      (code) => new AggregateError([Object.assign(new Error('connect failed'), { code })], 'fetch failed'),
+      (code) => `Could not reach the xAI API: fetch failed (${code})`,
+    ],
+  ];
+  for (const code of codes) {
+    for (const [placement, make, expected] of forms) {
+      const { fetchImpl } = fakeFetch(make(code));
+      await assert.rejects(callResponses({ apiKey: 'test-key', body: {}, fetchImpl }), (err) => {
+        assert.ok(err instanceof XaiError);
+        assert.equal(err.message, expected(code), `${code} ${placement}`);
+        return true;
+      });
+    }
+  }
+});
+
+test('an HTTP 5xx error says the call may still have been billed', async () => {
+  const warning = 'The request was sent, so it may still have been billed.';
+  for (const status of [500, 502, 504]) {
+    const { fetchImpl } = fakeFetch({ status, json: { error: { message: 'unavailable' } } });
+    await assert.rejects(callResponses({ apiKey: 'test-key', body: {}, fetchImpl }), (err) => {
+      assert.ok(err instanceof XaiError);
+      assert.equal(err.status, status);
+      assert.equal(err.message, `The xAI API returned HTTP ${status}: unavailable. ${warning}`);
+      return true;
+    });
+  }
+});
+
+test('an HTTP 4xx error does not say the call may have been billed', async () => {
+  for (const status of [400, 401, 429]) {
+    const { fetchImpl } = fakeFetch({ status, json: { error: { message: 'refused' } } });
+    await assert.rejects(callResponses({ apiKey: 'test-key', body: {}, fetchImpl }), (err) => {
+      assert.ok(err instanceof XaiError);
+      assert.equal(err.status, status);
+      assert.equal(err.message, `The xAI API returned HTTP ${status}: refused`);
+      return true;
+    });
+  }
+});
+
 test('callResponses removes the key from an HTTP error body that repeats it', async () => {
   const apiKey = 'secret-key-value';
   const echo = fakeFetch({ status: 401, json: { error: { message: `Incorrect API key provided: ${apiKey}.` } } });
