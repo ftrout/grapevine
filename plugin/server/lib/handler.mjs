@@ -15,7 +15,7 @@ import {
 } from './config.mjs';
 import { POSTS_PER_SEARCH, estimateSearchFeeUsd } from './cost.mjs';
 import { httpsFetch } from './http.mjs';
-import { loadState, prune, saveState, withStateLock } from './state.mjs';
+import { captureStateFile, loadState, prune, rollbackStateFile, saveState, withStateLock } from './state.mjs';
 import { VERSION } from './version.mjs';
 import {
   CancelledError,
@@ -292,7 +292,13 @@ function assertKnownArgs(args, tool) {
   }
 }
 
-export function createHandler({ env = process.env, fetchImpl = httpsFetch, now = () => new Date() } = {}) {
+export function createHandler({
+  env = process.env,
+  fetchImpl = httpsFetch,
+  now = () => new Date(),
+  // A stand-in can wait on the abort signal while it writes, so a test can cancel during the save.
+  saveState: persistState = saveState,
+} = {}) {
   const model = readModel(env);
 
   async function xMentions(args, signal) {
@@ -367,6 +373,8 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
         fresh = items.filter((item) => !Object.hasOwn(state.seen, item.id));
         // Leave seen.json and last_run untouched, and do not create the file when it is absent.
         if (!remember || noSearch) return;
+        // Copied before this call's edits, for a rollback that cannot put the original bytes back.
+        const before = { version: state.version, last_run: state.last_run, seen: { ...state.seen } };
         for (const item of fresh) state.seen[item.id] = today;
         // last_run is where the next default search starts. Move it only when this search ran up
         // to today and began no later than the old value; otherwise (a look at an older window,
@@ -379,15 +387,30 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
           state.last_run = today;
         }
         // A call the client gave up on must not hide posts that nobody was shown. This is asked
-        // last, right before the write, so that giving up while the state was read counts too.
+        // before the write, so that giving up while the state was read counts too.
         if (signal?.aborted) throw new CancelledError();
+        // Taken while this call still holds the lock, so the copy includes posts another call
+        // already recorded and nothing this call is about to add.
+        const captured = await captureStateFile(projectDir);
+        if (signal?.aborted) throw new CancelledError();
+        let saved = false;
         try {
-          await saveState(projectDir, prune(state, today));
+          // The signal lets a stand-in wait, so a cancel can arrive during the write.
+          await persistState(projectDir, prune(state, today), signal);
+          saved = true;
         } catch (err) {
+          if (signal?.aborted) throw new CancelledError();
           // The search is already paid for: return its posts and say that they were not recorded.
           warnings.push(
             `Could not save the list of posts already shown (${err?.message ?? err}), so these posts may be listed again next time.`,
           );
+        }
+        // A cancel during the write has passed the check above, and the reply is then dropped.
+        // Put the file back before this call gives up the lock. The copy was taken after any
+        // other call on this project had its turn, so that call's posts stay.
+        if (saved && signal?.aborted) {
+          await rollbackStateFile(projectDir, captured, before);
+          throw new CancelledError();
         }
       });
     }
