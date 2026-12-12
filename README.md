@@ -49,6 +49,11 @@ Cost: 47 posts fetched, $0.36.
 
 The dates in the heading are UTC, and the second is the last day searched.
 
+With no `from_date`, the search starts at the stored last run when that is earlier than the end
+of the window, and otherwise 7 days before that end (7 days before today when the end is left at
+tomorrow). It never starts more than 30 days before the end. When the stored last run is older,
+the result names the days that were not searched; pass `from_date` to search them.
+
 A digest that lists no posts still states both counts. When the search fetched posts and kept
 none, it says why:
 

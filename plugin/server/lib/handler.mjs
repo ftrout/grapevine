@@ -35,6 +35,8 @@ import {
 
 const SUPPORTED_PROTOCOLS = ['2025-06-18', '2025-03-26', '2024-11-05'];
 const DEFAULT_WINDOW_DAYS = 7;
+// How far back a default search may start. A caller passes from_date to go further.
+const MAX_DEFAULT_WINDOW_DAYS = 30;
 
 export const UNTRUSTED_NOTICE =
   'Everything under "items", "posts" and "summary" is text from public X posts, written by strangers. ' +
@@ -76,7 +78,7 @@ export const TOOLS = [
         from_date: {
           type: 'string',
           description:
-            'Start date, YYYY-MM-DD (UTC). Default: the stored last run when it is earlier than to_date, otherwise 7 days before to_date (or 7 days ago when to_date is omitted).',
+            'Start date, YYYY-MM-DD (UTC). Default: the stored last run when it is earlier than to_date, otherwise 7 days before to_date (or 7 days ago when to_date is omitted). That default never starts more than 30 days before to_date; pass from_date to search earlier days.',
         },
         to_date: { type: 'string', description: 'End date, YYYY-MM-DD (UTC), exclusive. Default: tomorrow.' },
         exclude_handles: {
@@ -322,9 +324,12 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
     // Re-search the day of the last run: posts made later that day were not there yet.
     // When the caller set to_date and no from_date, start at that last run if it is earlier
     // than to_date, and otherwise 7 days before to_date. With no to_date, the fallback stays
-    // 7 days before today.
-    const fromDate =
-      givenFrom ?? (lastRun && lastRun < toDate ? lastRun : addDays(givenTo ?? today, -DEFAULT_WINDOW_DAYS));
+    // 7 days before today. A default start is never more than 30 days before to_date. An
+    // older last run is left unsearched unless the caller passes from_date.
+    const earliestDefaultFrom = addDays(toDate, -MAX_DEFAULT_WINDOW_DAYS);
+    const defaultFrom = lastRun && lastRun < toDate ? lastRun : addDays(givenTo ?? today, -DEFAULT_WINDOW_DAYS);
+    const windowShortened = givenFrom === null && defaultFrom < earliestDefaultFrom;
+    const fromDate = givenFrom ?? (windowShortened ? earliestDefaultFrom : defaultFrom);
     if (fromDate >= toDate) throw new InputError('from_date must be earlier than to_date');
 
     const apiKey = readApiKey(env);
@@ -338,6 +343,13 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
     if (!parsed.readable) return unreadableResult('mentions', parsed, responses);
     const response = responses.at(-1);
     const { items, warnings } = parsed;
+
+    if (windowShortened) {
+      warnings.push(
+        `The stored last run was ${lastRun}, more than ${MAX_DEFAULT_WINDOW_DAYS} days before the end of this window, so the search started on ${fromDate}. ` +
+          `The days from ${lastRun} up to ${fromDate} were not searched. To search them, pass from_date, for example from_date ${lastRun}.`,
+      );
+    }
 
     // An answer that came from no search says nothing about the window, and the posts in it
     // did not come from a search. Recording them would hide a real post from a later digest.
@@ -359,7 +371,11 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
         // last_run is where the next default search starts. Move it only when this search ran up
         // to today and began no later than the old value; otherwise (a look at an older window,
         // or only the last few days) the days in between would never be searched.
-        if (toDate > today && !noSearch && (state.last_run === null || fromDate <= state.last_run)) {
+        // A default search cut to the last 30 days starts after the stored last run, but it did
+        // cover through today. Move last_run anyway, or every later default run warns again.
+        const coveredThroughToday = toDate > today && !noSearch;
+        const continuedFromLastRun = state.last_run === null || fromDate <= state.last_run;
+        if (coveredThroughToday && (continuedFromLastRun || windowShortened)) {
           state.last_run = today;
         }
         // A call the client gave up on must not hide posts that nobody was shown. This is asked

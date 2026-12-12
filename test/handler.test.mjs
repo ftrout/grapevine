@@ -451,9 +451,11 @@ test('x_mentions with only to_date starts at an earlier last run', async (t) => 
     );
   };
 
-  const earlier = await run('2026-10-01');
+  // 2026-10-10 is 26 days before to_date, inside the 30-day default limit, and earlier than
+  // the 7-day fallback of 2026-10-29.
+  const earlier = await run('2026-10-10');
   assert.equal(earlier.result.isError, undefined, earlier.result.content[0].text);
-  assert.equal(calls[0].body.tools[0].from_date, '2026-10-01');
+  assert.equal(calls[0].body.tools[0].from_date, '2026-10-10');
 
   const later = await run('2026-12-01');
   assert.equal(later.result.isError, undefined, later.result.content[0].text);
@@ -489,6 +491,123 @@ test('last_run moves only when the search ran from the last run up to today', as
   await run({});
   assert.equal(calls[3].body.tools[0].from_date, '2026-11-20', 'the default search still starts from the last run');
   assert.equal((await readSeen(dir)).last_run, '2026-12-05');
+});
+
+const capWarning = (lastRun, fromDate) =>
+  `The stored last run was ${lastRun}, more than 30 days before the end of this window, so the search started on ${fromDate}. ` +
+  `The days from ${lastRun} up to ${fromDate} were not searched. To search them, pass from_date, for example from_date ${lastRun}.`;
+
+test('a stored last_run older than 30 days starts the default search 30 days before to_date', async (t) => {
+  const dir = await tempDir(t);
+  await mkdir(path.join(dir, '.grapevine'));
+  const { fetchImpl, calls } = fakeFetch(
+    fakeResponse({ payload: { items: [] } }),
+    fakeResponse({ payload: { items: [] } }),
+    fakeResponse({ payload: { items: [] } }),
+    fakeResponse({ payload: { items: [] } }),
+  );
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+  const run = async (lastRun, args = {}) => {
+    await writeFile(seenFile(dir), JSON.stringify({ version: 1, last_run: lastRun, seen: {} }));
+    return payloadOf(await handle(call('x_mentions', { project_dir: dir, terms: ['a'], remember: false, ...args })));
+  };
+
+  // 2026-09-06 is 90 days before the clock's today (2026-12-05). Default to_date is 2026-12-06.
+  const aged = await run('2026-09-06');
+  assert.equal(aged.window.from_date, '2026-11-06');
+  assert.equal(aged.window.to_date_exclusive, '2026-12-06');
+  assert.equal(calls[0].body.tools[0].from_date, '2026-11-06');
+  assert.equal(calls[0].body.tools[0].to_date, '2026-12-06');
+  assert.deepEqual(aged.warnings, [capWarning('2026-09-06', '2026-11-06')]);
+
+  // One day past the cap, and the cap itself: exactly 30 days before to_date is still searched.
+  const justOver = await run('2026-11-05');
+  assert.equal(justOver.window.from_date, '2026-11-06');
+  assert.equal(calls[1].body.tools[0].from_date, '2026-11-06');
+  assert.deepEqual(justOver.warnings, [capWarning('2026-11-05', '2026-11-06')]);
+
+  const atLimit = await run('2026-11-06');
+  assert.equal(atLimit.window.from_date, '2026-11-06');
+  assert.equal(calls[2].body.tools[0].from_date, '2026-11-06');
+  assert.deepEqual(atLimit.warnings, []);
+
+  // The cap is measured from the to_date in effect, not from today.
+  const olderEnd = await run('2026-08-01', { to_date: '2026-11-05' });
+  assert.equal(olderEnd.window.from_date, '2026-10-06');
+  assert.equal(olderEnd.window.to_date_exclusive, '2026-11-05');
+  assert.equal(calls[3].body.tools[0].from_date, '2026-10-06');
+  assert.equal(calls[3].body.tools[0].to_date, '2026-11-05');
+  assert.deepEqual(olderEnd.warnings, [capWarning('2026-08-01', '2026-10-06')]);
+});
+
+test('a from_date given by the caller is used however old', async (t) => {
+  const dir = await tempDir(t);
+  await mkdir(path.join(dir, '.grapevine'));
+  await writeFile(seenFile(dir), JSON.stringify({ version: 1, last_run: '1990-01-01', seen: {} }));
+  const { fetchImpl, calls } = fakeFetch(fakeResponse({ payload: { items: [] } }));
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+  // 2026-05-20 is 200 days before the default to_date of 2026-12-06.
+  const payload = payloadOf(
+    await handle(call('x_mentions', { project_dir: dir, terms: ['a'], from_date: '2026-05-20', remember: false })),
+  );
+  assert.equal(payload.window.from_date, '2026-05-20');
+  assert.equal(payload.window.to_date_exclusive, '2026-12-06');
+  assert.equal(calls[0].body.tools[0].from_date, '2026-05-20');
+  assert.equal(calls[0].body.tools[0].to_date, '2026-12-06');
+  assert.deepEqual(payload.warnings, []);
+});
+
+test('a shortened search that ran up to today moves last_run so the next default search is not shortened', async (t) => {
+  const dir = await tempDir(t);
+  await mkdir(path.join(dir, '.grapevine'));
+  await writeFile(seenFile(dir), JSON.stringify({ version: 1, last_run: '2026-09-06', seen: {} }));
+  const { fetchImpl, calls } = fakeFetch(
+    fakeResponse({ payload: { items: [] } }),
+    fakeResponse({ payload: { items: [] } }),
+  );
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+  const run = async () => payloadOf(await handle(call('x_mentions', { project_dir: dir, terms: ['a'] })));
+
+  const first = await run();
+  assert.equal(first.window.from_date, '2026-11-06');
+  assert.deepEqual(first.warnings, [capWarning('2026-09-06', '2026-11-06')]);
+  assert.equal((await readSeen(dir)).last_run, '2026-12-05');
+
+  const second = await run();
+  assert.equal(second.window.from_date, '2026-12-05');
+  assert.equal(calls[1].body.tools[0].from_date, '2026-12-05');
+  assert.doesNotMatch(second.warnings.join('\n'), /The stored last run was/);
+  assert.equal((await readSeen(dir)).last_run, '2026-12-05');
+});
+
+test('a shortened search leaves last_run in place when it did not cover today or ran no search', async (t) => {
+  const dir = await tempDir(t);
+  await mkdir(path.join(dir, '.grapevine'));
+  await writeFile(seenFile(dir), JSON.stringify({ version: 1, last_run: '2026-08-01', seen: {} }));
+  const { fetchImpl } = fakeFetch(
+    fakeResponse({ payload: { items: [] } }),
+    fakeResponse({ payload: { items: [] }, usage: { x_search_calls: 0, x_posts_fetched: 0, x_users_fetched: 0 } }),
+  );
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+
+  const past = payloadOf(
+    await handle(call('x_mentions', { project_dir: dir, terms: ['a'], to_date: '2026-11-05' })),
+  );
+  assert.equal(past.window.from_date, '2026-10-06');
+  assert.deepEqual(past.warnings, [capWarning('2026-08-01', '2026-10-06')]);
+  assert.equal((await readSeen(dir)).last_run, '2026-08-01', 'a look at an older window leaves the gap for later');
+
+  const idle = payloadOf(await handle(call('x_mentions', { project_dir: dir, terms: ['a'] })));
+  assert.ok(idle.warnings.includes(capWarning('2026-08-01', '2026-11-06')));
+  assert.match(idle.warnings.join(' '), /The model ran no searches/);
+  assert.equal((await readSeen(dir)).last_run, '2026-08-01', 'no search means the gap is still unsearched');
+});
+
+test('the from_date description names the 30 day default limit', async () => {
+  const handle = createHandler({ env: ENV });
+  const { result } = await handle(rpc('tools/list'));
+  const mentions = result.tools.find((tool) => tool.name === 'x_mentions');
+  assert.match(mentions.inputSchema.properties.from_date.description, /30 days/);
 });
 
 // `to_date` is exclusive. `window.last_day` is the last day the search covers, for the digest heading.

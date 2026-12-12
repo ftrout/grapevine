@@ -81,3 +81,7 @@
   asks before searching when the budget is above 50; a `billing` line is passed on;
   `/grapevine-triage` names the repository in each approval question and may read threads at
   the same time.
+- With no `from_date`, a search starts at most 30 days before `to_date`. When the stored last
+  run is older, the result names the days that were not searched and how to pass `from_date`
+  to search them. A search that was shortened this way and ran up to today still moves
+  `last_run` to today.
