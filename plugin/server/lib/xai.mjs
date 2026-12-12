@@ -450,18 +450,30 @@ function withNote(message, note) {
 }
 
 // A 5xx can come back after xAI has done the work. A 4xx was refused, so it gets no billing
-// warning. A note that belongs to one 4xx status is returned from here.
-function httpStatusNote(status) {
+// warning. 401, 403, 404 and 429 add a sentence about what to change. Any other status adds
+// nothing. The model name in a 404 is the one that was sent, with invisible characters removed
+// and capped, the same way other text from outside is shown.
+function httpStatusNote(status, { keyVariable, model } = {}) {
   if (status >= 500 && status <= 599) return MAY_BE_BILLED;
+  if (status === 401 || status === 403) {
+    const variable = keyVariable === 'XAI_API_KEY' ? 'XAI_API_KEY' : 'GRAPEVINE_XAI_API_KEY';
+    return `The xAI API rejected the key. Set ${variable} again and restart the agent.`;
+  }
+  if (status === 404) {
+    return `The model ${cleanText(model, 100)} was sent. GRAPEVINE_MODEL sets it, and leaving it unset uses the default model.`;
+  }
+  if (status === 429) {
+    return `The xAI API's rate limit or the account's spending limit was reached. Wait before calling again.`;
+  }
   return '';
 }
 
-function httpFailureMessage(status, detail) {
-  return withNote(`The xAI API returned HTTP ${status}: ${detail}`, httpStatusNote(status));
+function httpFailureMessage(status, detail, context) {
+  return withNote(`The xAI API returned HTTP ${status}: ${detail}`, httpStatusNote(status, context));
 }
 
 /** `signal` lets the caller abandon the request, for example when the client cancels the tool call. */
-export async function callResponses({ apiKey, body, fetchImpl = httpsFetch, timeoutMs = MIN_API_TIMEOUT_MS, signal }) {
+export async function callResponses({ apiKey, body, fetchImpl = httpsFetch, timeoutMs = MIN_API_TIMEOUT_MS, signal, keyVariable }) {
   if (signal?.aborted) throw new CancelledError();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -504,7 +516,7 @@ export async function callResponses({ apiKey, body, fetchImpl = httpsFetch, time
     }
     // An error body can repeat the key it was sent, so it is redacted before it is cut to length.
     const detailText = cleanText(redact(String(detail), apiKey), 300);
-    throw new XaiError(httpFailureMessage(res.status, detailText), res.status);
+    throw new XaiError(httpFailureMessage(res.status, detailText, { keyVariable, model: body?.model }), res.status);
   }
   try {
     return JSON.parse(raw);

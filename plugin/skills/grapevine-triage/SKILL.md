@@ -56,6 +56,8 @@ when the user approves that exact draft.
    for word, including the billing sentence. Do not draft an issue from that thread. Do not
    retry on your own. Say that running again with `retry_on_unreadable` set is a second billed
    call.
+   If the tool error says the xAI API rejected the key, names the model that was sent, or says
+   to wait before calling again, relay that text and stop. Do not draft an issue from it.
 
 3. **Check for duplicates once more**, with keywords of your own:
 

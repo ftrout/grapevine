@@ -71,3 +71,26 @@ export async function tempDir(t) {
   t.after(() => rm(dir, { recursive: true, force: true }));
   return dir;
 }
+
+/**
+ * A saveState stand-in. The first save for which `pauseWhen` is true waits until `signal`
+ * aborts, then writes through `realSave`. That is a cancel arriving while the seen list is saved.
+ */
+export function pauseSaveUntilAbort(realSave, pauseWhen = () => true) {
+  let markStarted;
+  const started = new Promise((resolve) => {
+    markStarted = resolve;
+  });
+  let used = false;
+  const saveState = async (dir, state, signal) => {
+    if (!used && pauseWhen(state)) {
+      used = true;
+      markStarted();
+      if (!signal?.aborted) {
+        await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+      }
+    }
+    return realSave(dir, state);
+  };
+  return { saveState, started };
+}

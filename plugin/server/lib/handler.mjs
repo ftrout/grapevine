@@ -15,7 +15,7 @@ import {
 } from './config.mjs';
 import { POSTS_PER_SEARCH, estimateSearchFeeUsd } from './cost.mjs';
 import { httpsFetch } from './http.mjs';
-import { loadState, prune, saveState, withStateLock } from './state.mjs';
+import { captureStateFile, loadState, prune, rollbackStateFile, saveState, withStateLock } from './state.mjs';
 import { VERSION } from './version.mjs';
 import {
   CancelledError,
@@ -268,7 +268,7 @@ function readApiKey(env) {
     if (!API_KEY_RE.test(value)) {
       throw new InputError(`${name} contains spaces or characters that cannot be part of an xAI API key. Set it again, then restart the agent.`);
     }
-    return value;
+    return { apiKey: value, keyVariable: name };
   }
   throw new InputError(
     'GRAPEVINE_XAI_API_KEY is not set. Create a key at https://console.x.ai, export it in the shell that starts ' +
@@ -292,7 +292,13 @@ function assertKnownArgs(args, tool) {
   }
 }
 
-export function createHandler({ env = process.env, fetchImpl = httpsFetch, now = () => new Date() } = {}) {
+export function createHandler({
+  env = process.env,
+  fetchImpl = httpsFetch,
+  now = () => new Date(),
+  // A stand-in can wait on the abort signal while it writes, so a test can cancel during the save.
+  saveState: persistState = saveState,
+} = {}) {
   const model = readModel(env);
 
   async function xMentions(args, signal) {
@@ -332,10 +338,10 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
     const fromDate = givenFrom ?? (windowShortened ? earliestDefaultFrom : defaultFrom);
     if (fromDate >= toDate) throw new InputError('from_date must be earlier than to_date');
 
-    const apiKey = readApiKey(env);
+    const { apiKey, keyVariable } = readApiKey(env);
     const body = buildMentionsRequest({ terms, fromDate, toDate, excludeHandles, maxPosts, model });
     const { responses, parsed, retryError } = await askWithRetry({
-      call: () => callResponses({ apiKey, body, fetchImpl, timeoutMs: timeoutMsForBudget(maxPosts), signal }),
+      call: () => callResponses({ apiKey, keyVariable, body, fetchImpl, timeoutMs: timeoutMsForBudget(maxPosts), signal }),
       parse: (response) => parseMentions(response, { maxPosts }),
       retry: args.retry_on_unreadable === true,
     });
@@ -367,6 +373,8 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
         fresh = items.filter((item) => !Object.hasOwn(state.seen, item.id));
         // Leave seen.json and last_run untouched, and do not create the file when it is absent.
         if (!remember || noSearch) return;
+        // Copied before this call's edits, for a rollback that cannot put the original bytes back.
+        const before = { version: state.version, last_run: state.last_run, seen: { ...state.seen } };
         for (const item of fresh) state.seen[item.id] = today;
         // last_run is where the next default search starts. Move it only when this search ran up
         // to today and began no later than the old value; otherwise (a look at an older window,
@@ -379,15 +387,30 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
           state.last_run = today;
         }
         // A call the client gave up on must not hide posts that nobody was shown. This is asked
-        // last, right before the write, so that giving up while the state was read counts too.
+        // before the write, so that giving up while the state was read counts too.
         if (signal?.aborted) throw new CancelledError();
+        // Taken while this call still holds the lock, so the copy includes posts another call
+        // already recorded and nothing this call is about to add.
+        const captured = await captureStateFile(projectDir);
+        if (signal?.aborted) throw new CancelledError();
+        let saved = false;
         try {
-          await saveState(projectDir, prune(state, today));
+          // The signal lets a stand-in wait, so a cancel can arrive during the write.
+          await persistState(projectDir, prune(state, today), signal);
+          saved = true;
         } catch (err) {
+          if (signal?.aborted) throw new CancelledError();
           // The search is already paid for: return its posts and say that they were not recorded.
           warnings.push(
             `Could not save the list of posts already shown (${err?.message ?? err}), so these posts may be listed again next time.`,
           );
+        }
+        // A cancel during the write has passed the check above, and the reply is then dropped.
+        // Put the file back before this call gives up the lock. The copy was taken after any
+        // other call on this project had its turn, so that call's posts stay.
+        if (saved && signal?.aborted) {
+          await rollbackStateFile(projectDir, captured, before);
+          throw new CancelledError();
         }
       });
     }
@@ -434,10 +457,10 @@ export function createHandler({ env = process.env, fetchImpl = httpsFetch, now =
     requireBoolean(args.retry_on_unreadable, 'retry_on_unreadable');
     const post = normalizePostUrl(args.url);
     if (!post) throw new InputError('url must be a link to an X post, like https://x.com/someone/status/1234567890');
-    const apiKey = readApiKey(env);
+    const { apiKey, keyVariable } = readApiKey(env);
     const body = buildThreadRequest({ url: post.url, model });
     const { responses, parsed, retryError } = await askWithRetry({
-      call: () => callResponses({ apiKey, body, fetchImpl, timeoutMs: THREAD_TIMEOUT_MS, signal }),
+      call: () => callResponses({ apiKey, keyVariable, body, fetchImpl, timeoutMs: THREAD_TIMEOUT_MS, signal }),
       parse: (response) => parseThread(response, { targetId: post.id }),
       retry: args.retry_on_unreadable === true,
     });

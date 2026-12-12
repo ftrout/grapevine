@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { PassThrough, Writable } from 'node:stream';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createHandler } from '../plugin/server/lib/handler.mjs';
+import { saveState } from '../plugin/server/lib/state.mjs';
 import { serve } from '../plugin/server/lib/stdio.mjs';
-import { fakeFetch, fakeResponse, post, tempDir } from './helpers.mjs';
+import { fakeFetch, fakeResponse, idOf, pauseSaveUntilAbort, post, tempDir } from './helpers.mjs';
 
 const SERVER = fileURLToPath(new URL('../plugin/server/grapevine-mcp.mjs', import.meta.url));
 
@@ -95,6 +96,38 @@ test('when the input closes, a search still running is stopped, gets no reply an
   assert.equal(output.flushed.join(''), '', 'nothing is written for a client that has gone');
   assert.equal(errors.flushed.join(''), '');
   await assert.rejects(readFile(path.join(dir, '.grapevine', 'seen.json')), { code: 'ENOENT' });
+});
+
+test('when the input closes while the seen list is saved, the call records nothing', async (t) => {
+  const dir = await tempDir(t);
+  await mkdir(path.join(dir, '.grapevine'));
+  const prior = `${JSON.stringify({ version: 1, last_run: '2026-11-20', seen: { [idOf(9)]: '2026-11-20' } }, null, 2)}\n`;
+  await writeFile(path.join(dir, '.grapevine', 'seen.json'), prior);
+  const { fetchImpl } = fakeFetch(fakeResponse({ payload: { items: [post(1)] } }));
+  const pausing = pauseSaveUntilAbort(saveState);
+  const handle = createHandler({
+    env: { XAI_API_KEY: 'test-key' },
+    fetchImpl,
+    now: () => new Date('2026-12-05T15:00:00Z'),
+    saveState: pausing.saveState,
+  });
+  const input = new PassThrough();
+  const output = collector();
+  const errors = collector();
+  const exited = new Promise((resolve) => {
+    serve({ input, output: output.stream, errorOutput: errors.stream, handle, exit: resolve });
+  });
+
+  input.write(
+    `${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'x_mentions', arguments: { project_dir: dir, terms: ['a'] } } })}\n`,
+  );
+  await pausing.started;
+  input.end();
+
+  assert.equal(await exited, 0);
+  assert.equal(output.flushed.join(''), '', 'nothing is written for a client that has gone');
+  assert.equal(errors.flushed.join(''), '');
+  assert.equal(await readFile(path.join(dir, '.grapevine', 'seen.json'), 'utf8'), prior);
 });
 
 test('the server exits only after a reply has been written out in full', async () => {

@@ -35,6 +35,10 @@
   that shape, which saved input tokens on every model turn; what `confidence` and `role` mean is
   now in the schema.
 - A call the client cancels stops the request to the xAI API and records nothing.
+- A call cancelled while `seen.json` is being saved records nothing from that call. The post
+  ids it would have added are not left in the file, and `last_run` stays as it was. Posts
+  another call on the same project recorded in the meantime stay. A `seen.json` that did not
+  exist is not left behind. The same holds when the host closes the input during that save.
 - `verified` marks the posts the API cited. The author and the link come from the citation when
   it names a handle.
 - Calls on one project take turns at `seen.json`. When it cannot be saved, the posts are still
@@ -87,6 +91,13 @@
   `last_run` to today.
 - CodeQL scans JavaScript, TypeScript, and GitHub Actions workflows on pushes and pull requests
   to `main`, and once a week.
+- An HTTP 401 or 403 says the xAI API rejected the key, names `GRAPEVINE_XAI_API_KEY` or
+  `XAI_API_KEY` (whichever was read), and says to set it again and restart the agent. An HTTP
+  404 names the model that was sent and says that `GRAPEVINE_MODEL` sets it and that leaving it
+  unset uses the default model. An HTTP 429 says the rate limit or the account's spending limit
+  was reached and to wait before calling again. The API's own message still comes first, with
+  the key redacted. A model name repeated from `GRAPEVINE_MODEL` loses invisible characters and
+  is capped at 100 characters. Any other status gains no such advice.
 - `posted_at` on a mention or a thread post is a real calendar day (`YYYY-MM-DD`) or null.
   A value such as `9999-99-99` or `2026-02-31` is returned as null, and the post is still
   included. A timestamp that starts with a real day, such as `2026-12-01T10:15:00Z`, is still
