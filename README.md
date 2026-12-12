@@ -231,9 +231,9 @@ See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
   calls. On a retry that then succeeds, `usage` describes the call whose posts are returned, and
   `billing` states both calls. When the retry itself fails, the error says so and still states
   what the first call was billed.
-- An error that arrives after the request was sent, such as a timeout or a reply that is not
-  JSON, says that the call may still have been billed. The skills relay a tool error and do not
-  call the tool again unless you ask.
+- An error that arrives after the request was sent, such as a timeout, a dropped connection, an
+  HTTP 5xx reply, or a reply that is not JSON, says that the call may still have been billed.
+  The skills relay a tool error and do not call the tool again unless you ask.
 - The list of posts already shown is protected against two calls in one server, not against two
   agents working in the same repository at the same time. Then a post can be listed twice.
 - When the host closes the server's input, searches still running are cancelled and record
