@@ -226,3 +226,11 @@ test('the digest skill states the terms and budget before a search and asks firs
   assert.match(text, /First say which `terms` the search will use and what its `max_posts` budget is/);
   assert.match(text, /When `max_posts` in the config is above 50, .* search only after the user says yes/);
 });
+
+test('the digest skill names posts left out as already shown', async () => {
+  const text = await flat('plugin/skills/grapevine/SKILL.md');
+  assert.match(text, /`counts\.hidden_as_already_seen`/);
+  assert.match(text, /state how many posts were left out as already shown/);
+  assert.match(text, /do not describe them as dropped for not being feedback/);
+  assert.match(text, /do not describe those posts as dropped for not being feedback/);
+});
