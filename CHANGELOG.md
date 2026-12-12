@@ -35,6 +35,10 @@
   that shape, which saved input tokens on every model turn; what `confidence` and `role` mean is
   now in the schema.
 - A call the client cancels stops the request to the xAI API and records nothing.
+- A call cancelled while `seen.json` is being saved records nothing from that call. The post
+  ids it would have added are not left in the file, and `last_run` stays as it was. Posts
+  another call on the same project recorded in the meantime stay. A `seen.json` that did not
+  exist is not left behind. The same holds when the host closes the input during that save.
 - `verified` marks the posts the API cited. The author and the link come from the citation when
   it names a handle.
 - Calls on one project take turns at `seen.json`. When it cannot be saved, the posts are still

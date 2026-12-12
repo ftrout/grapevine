@@ -267,7 +267,8 @@ See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
 - The list of posts already shown is protected against two calls in one server, not against two
   agents working in the same repository at the same time. Then a post can be listed twice.
 - When the host closes the server's input, searches still running are cancelled and record
-  nothing. Piping one request into the server and closing the input does not wait for a search.
+  nothing, including a search cancelled while the seen list is being saved. Piping one request
+  into the server and closing the input does not wait for a search.
 - Posts and classifications come from a language model and can be wrong. Items the API did not
   cite are marked as unverified; open the link before acting on one.
 - Projects whose name is a common word need qualified search terms to avoid noise.

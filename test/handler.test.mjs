@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { TOOLS, UNTRUSTED_NOTICE, createHandler } from '../plugin/server/lib/handler.mjs';
+import { saveState } from '../plugin/server/lib/state.mjs';
 import { VERSION } from '../plugin/server/lib/version.mjs';
-import { fakeFetch, fakeResponse, idOf, post, tempDir } from './helpers.mjs';
+import { fakeFetch, fakeResponse, idOf, pauseSaveUntilAbort, post, tempDir } from './helpers.mjs';
 
 const NOW = () => new Date('2026-12-05T15:00:00Z');
 const ENV = { XAI_API_KEY: 'test-key' };
@@ -786,6 +787,97 @@ test('a cancelled call stops the request, gets no reply and records nothing', as
 
   // A cancellation for a request that is not running is ignored.
   assert.equal(await handle(cancel(987654)), null);
+});
+
+test('a call cancelled while the seen list is saved records nothing', async (t) => {
+  const cancel = (id) => ({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } });
+  const prior = `${JSON.stringify({ version: 1, last_run: '2026-11-20', seen: { [idOf(9)]: '2026-11-20' } }, null, 2)}\n`;
+
+  const dir = await tempDir(t);
+  await mkdir(path.join(dir, '.grapevine'));
+  await writeFile(seenFile(dir), prior);
+  const { fetchImpl } = fakeFetch(fakeResponse({ payload: { items: [post(1), post(2)] } }));
+  const pausing = pauseSaveUntilAbort(saveState);
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW, saveState: pausing.saveState });
+  const request = call('x_mentions', { project_dir: dir, terms: ['a'] });
+  const pending = handle(request);
+  await pausing.started;
+  assert.equal(await handle(cancel(request.id)), null);
+  assert.equal(await pending, null, 'no response is sent for a cancelled request');
+  assert.equal(await readFile(seenFile(dir), 'utf8'), prior, 'last_run and the old ids are unchanged, and the new ids are absent');
+  assert.deepEqual(await readdir(path.join(dir, '.grapevine')), ['seen.json']);
+
+  // No seen.json before the call. The cancelled save removes it again, so last_run stays unset.
+  const freshDir = await tempDir(t);
+  const freshFetch = fakeFetch(fakeResponse({ payload: { items: [post(1)] } }));
+  const freshPause = pauseSaveUntilAbort(saveState);
+  const freshHandle = createHandler({
+    env: ENV,
+    fetchImpl: freshFetch.fetchImpl,
+    now: NOW,
+    saveState: freshPause.saveState,
+  });
+  const freshRequest = call('x_mentions', { project_dir: freshDir, terms: ['a'] });
+  const freshPending = freshHandle(freshRequest);
+  await freshPause.started;
+  assert.equal(await freshHandle(cancel(freshRequest.id)), null);
+  assert.equal(await freshPending, null);
+  await assert.rejects(readFile(seenFile(freshDir)), { code: 'ENOENT' });
+  const leftover = await readdir(path.join(freshDir, '.grapevine')).catch((err) =>
+    err?.code === 'ENOENT' ? [] : Promise.reject(err),
+  );
+  assert.deepEqual(leftover, [], 'the cancelled save leaves no temporary file');
+});
+
+test('undoing a save cancelled in progress leaves posts another call recorded', async (t) => {
+  const dir = await tempDir(t);
+  await mkdir(path.join(dir, '.grapevine'));
+  await writeFile(
+    seenFile(dir),
+    `${JSON.stringify({ version: 1, last_run: '2026-11-20', seen: { [idOf(9)]: '2026-11-20' } }, null, 2)}\n`,
+  );
+
+  let unblockSearch;
+  const searchBlocked = new Promise((resolve) => {
+    unblockSearch = resolve;
+  });
+  let markSearching;
+  const searchStarted = new Promise((resolve) => {
+    markSearching = resolve;
+  });
+  let fetches = 0;
+  const responses = [fakeResponse({ payload: { items: [post(1)] } }), fakeResponse({ payload: { items: [post(2)] } })];
+  const fetchImpl = async () => {
+    fetches += 1;
+    const mine = fetches;
+    if (mine === 1) {
+      markSearching();
+      await searchBlocked;
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify(responses[mine - 1]) };
+  };
+
+  const pausing = pauseSaveUntilAbort(saveState, (state) => Object.hasOwn(state.seen, idOf(1)));
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW, saveState: pausing.saveState });
+  const cancel = (id) => ({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } });
+
+  const first = call('x_mentions', { project_dir: dir, terms: ['a'] });
+  const pendingFirst = handle(first);
+  await searchStarted;
+  const second = await handle(call('x_mentions', { project_dir: dir, terms: ['a'] }));
+  assert.equal(second.result.isError, undefined, second.result.content[0].text);
+  const afterSecond = await readFile(seenFile(dir), 'utf8');
+  assert.equal(afterSecond.includes(idOf(1)), false, 'the first call has not recorded yet');
+  assert.equal(afterSecond.includes(idOf(2)), true, 'the second call recorded its post');
+  assert.equal(afterSecond.includes(idOf(9)), true, 'the post that was already there stays');
+  const saved = JSON.parse(afterSecond);
+  assert.equal(saved.last_run, '2026-12-05', 'the second call moved last_run');
+
+  unblockSearch();
+  await pausing.started;
+  assert.equal(await handle(cancel(first.id)), null);
+  assert.equal(await pendingFirst, null, 'the cancelled call gets no reply');
+  assert.equal(await readFile(seenFile(dir), 'utf8'), afterSecond, 'rolling it back leaves the second call alone');
 });
 
 function unread(posts, costTicks, users = 0) {
