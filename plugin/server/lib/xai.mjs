@@ -1,6 +1,6 @@
 // Thin client for the one endpoint grapevine talks to: POST https://api.x.ai/v1/responses
 // with the server-side `x_search` tool. Docs: https://docs.grok.com/developers/tools/x-search
-import { HANDLE_RE } from './config.mjs';
+import { HANDLE_RE, isIsoDate } from './config.mjs';
 import { POSTS_PER_SEARCH, billedUsd, searchesForBudget } from './cost.mjs';
 import { RESPONSE_TOO_LARGE, httpsFetch } from './http.mjs';
 import { cleanText } from './text.mjs';
@@ -182,10 +182,12 @@ export function parseJsonLoose(text) {
   return null;
 }
 
+/** The leading YYYY-MM-DD when that day exists on the calendar, otherwise null. */
 function normalizeDateish(value) {
   if (typeof value !== 'string') return null;
   const match = /^\d{4}-\d{2}-\d{2}/.exec(value.trim());
-  return match ? match[0] : null;
+  if (!match || !isIsoDate(match[0])) return null;
+  return match[0];
 }
 
 function normalizeAuthor(value, fallback) {
@@ -272,8 +274,9 @@ function linkForPost(post, citedHandle) {
  * X post is dropped; a post the API did not cite is kept but marked `verified: false`.
  * `verified` vouches for the post id only. When a citation names a handle, both the author and
  * the url use it. Otherwise the url is the model's link and the author falls back to the handle
- * in that link, or to the author the model wrote when the link names none. The date and excerpt
- * are always as the model reported them.
+ * in that link, or to the author the model wrote when the link names none. The excerpt is as
+ * the model reported it. `posted_at` is that report's leading YYYY-MM-DD when the day exists,
+ * and null when it does not.
  * `readable` is false when the answer could not be parsed at all, which is different from a
  * search that found nothing.
  */

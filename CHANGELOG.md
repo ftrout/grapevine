@@ -98,3 +98,7 @@
   was reached and to wait before calling again. The API's own message still comes first, with
   the key redacted. A model name repeated from `GRAPEVINE_MODEL` loses invisible characters and
   is capped at 100 characters. Any other status gains no such advice.
+- `posted_at` on a mention or a thread post is a real calendar day (`YYYY-MM-DD`) or null.
+  A value such as `9999-99-99` or `2026-02-31` is returned as null, and the post is still
+  included. A timestamp that starts with a real day, such as `2026-12-01T10:15:00Z`, is still
+  returned as that day. The digest prints no date when `posted_at` is null.

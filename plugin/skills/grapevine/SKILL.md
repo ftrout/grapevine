@@ -158,6 +158,8 @@ anyone, or creates or edits issues.
 
    Rules for the digest:
    - Summarise in your own words. Quote at most a short phrase from any post.
+   - Print `posted_at` after the author when it is a date (`@author, 2026-12-01`). When
+     `posted_at` is null, print the author and no date (`@author`).
    - Mark an item "(unverified link)" when its `verified` field is false, and "(may not be about
      this project)" when its `confidence` is `low`.
    - `verified` means only that the API cited that post id: the author, date and excerpt are as

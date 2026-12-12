@@ -600,6 +600,102 @@ test('parseThread keeps at most 25 posts, the number the prompt asks for', () =>
   assert.match(buildThreadRequest({ url: 'https://x.com/a/status/1990000000000000001' }).input[1].content, /at most 25 posts in total/);
 });
 
+test('posted_at is a real calendar day or null for mentions and threads', () => {
+  const cases = [
+    ['9999-99-99', null],
+    ['2026-02-31', null],
+    ['2026-02-31T10:15:00Z', null],
+    ['2026-02-29', null],
+    ['2026-04-31', null],
+    ['2027-02-29', null],
+    ['2024-02-29', '2024-02-29'],
+    ['2026-12-01', '2026-12-01'],
+    ['9999-12-31', '9999-12-31'],
+  ];
+  for (const [input, expected] of cases) {
+    const mentions = parseMentions(fakeResponse({ payload: { items: [post(1, { posted_at: input })] } }), { maxPosts: 10 });
+    assert.equal(mentions.items.length, 1, input);
+    assert.equal(mentions.items[0].posted_at, expected, `parseMentions ${input}`);
+
+    const thread = parseThread(
+      fakeResponse({ payload: { summary: 's', posts: [{ ...post(1), role: 'target', posted_at: input }] } }),
+    );
+    assert.equal(thread.posts.length, 1, input);
+    assert.equal(thread.posts[0].posted_at, expected, `parseThread ${input}`);
+  }
+});
+
+test('a timestamp that starts with a real day is returned as that day', () => {
+  const stamp = '2026-12-01T10:15:00Z';
+  const mentions = parseMentions(fakeResponse({ payload: { items: [post(1, { posted_at: stamp })] } }), { maxPosts: 10 });
+  assert.equal(mentions.items[0].posted_at, '2026-12-01');
+
+  const thread = parseThread(
+    fakeResponse({ payload: { summary: 's', posts: [{ ...post(1), role: 'reply', posted_at: stamp }] } }),
+  );
+  assert.equal(thread.posts[0].posted_at, '2026-12-01');
+});
+
+test('a post whose date is not a real day is still returned with its other fields unchanged', () => {
+  const fields = {
+    url: `https://x.com/i/status/${idOf(4)}`,
+    author: '@kept_author',
+    excerpt: 'the excerpt stays',
+    kind: 'question',
+    summary: 'The summary stays.',
+    confidence: 'medium',
+  };
+  const cited = [`https://x.com/kept_author/status/${idOf(4)}`];
+  const bad = parseMentions(
+    fakeResponse({ payload: { items: [post(4, { ...fields, posted_at: '9999-99-99' })] }, citedUrls: cited }),
+    { maxPosts: 10 },
+  ).items[0];
+  const good = parseMentions(
+    fakeResponse({ payload: { items: [post(4, { ...fields, posted_at: '2026-12-01' })] }, citedUrls: cited }),
+    { maxPosts: 10 },
+  ).items[0];
+  assert.equal(bad.posted_at, null);
+  assert.equal(good.posted_at, '2026-12-01');
+  const { posted_at: badDate, ...badRest } = bad;
+  const { posted_at: goodDate, ...goodRest } = good;
+  assert.equal(badDate, null);
+  assert.equal(goodDate, '2026-12-01');
+  assert.deepEqual(badRest, goodRest);
+  assert.equal(bad.id, idOf(4));
+  assert.equal(bad.author, 'kept_author');
+  assert.equal(bad.url, cited[0]);
+  assert.equal(bad.excerpt, 'the excerpt stays');
+  assert.equal(bad.kind, 'question');
+  assert.equal(bad.summary, 'The summary stays.');
+  assert.equal(bad.confidence, 'medium');
+  assert.equal(bad.verified, true);
+
+  const badThread = parseThread(
+    fakeResponse({
+      payload: { summary: 'Thread summary.', posts: [{ ...post(4, fields), role: 'parent', posted_at: '2026-02-31' }] },
+      citedUrls: cited,
+    }),
+  );
+  const goodThread = parseThread(
+    fakeResponse({
+      payload: { summary: 'Thread summary.', posts: [{ ...post(4, fields), role: 'parent', posted_at: '2026-12-01' }] },
+      citedUrls: cited,
+    }),
+  );
+  assert.equal(badThread.posts.length, 1);
+  assert.equal(badThread.summary, goodThread.summary);
+  assert.equal(badThread.summary, 'Thread summary.');
+  const { posted_at: badThreadDate, ...badThreadRest } = badThread.posts[0];
+  const { posted_at: goodThreadDate, ...goodThreadRest } = goodThread.posts[0];
+  assert.equal(badThreadDate, null);
+  assert.equal(goodThreadDate, '2026-12-01');
+  assert.deepEqual(badThreadRest, goodThreadRest);
+  assert.equal(badThread.posts[0].role, 'parent');
+  assert.equal(badThread.posts[0].author, 'kept_author');
+  assert.equal(badThread.posts[0].excerpt, 'the excerpt stays');
+  assert.equal(badThread.posts[0].verified, true);
+});
+
 test('ranNoSearches is true only when the usage block reports no search and no post', () => {
   const usage = (details) => ({ usage: { server_side_tool_usage_details: details } });
   assert.equal(ranNoSearches(usage({ x_search_calls: 0, x_posts_fetched: 0, x_users_fetched: 0 })), true);
