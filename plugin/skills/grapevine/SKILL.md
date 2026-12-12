@@ -49,8 +49,9 @@ anyone, or creates or edits issues.
    is billed, and call it only after the user says yes.
 
 2. **Work out the window.** With no argument, let the tool choose (since the last run, or the
-   last 7 days). A number means that many days back. `A..B` means `from_date` A and `to_date` B
-   (the end date is exclusive, so the digest heading then shows the day before B).
+   last 7 days). That default never starts more than 30 days before the end of the window. A
+   number means that many days back. `A..B` means `from_date` A and `to_date` B (the end date is
+   exclusive, so the digest heading then shows the day before B).
 
 3. **Search.** First say which `terms` the search will use and what its `max_posts` budget is.
    When `max_posts` in the config is above 50, also say that a budget of 50 has been billed
