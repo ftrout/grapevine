@@ -47,7 +47,8 @@ Fetched 47 posts and kept 6.
 Cost: 47 posts fetched, $0.36.
 ```
 
-The dates in the heading are UTC, and the second is the last day searched.
+The dates in the heading are UTC, and the second is the last day searched. A post with no
+`posted_at` is printed with the author and the link, and no date after the handle.
 
 With no `from_date`, the search starts at the stored last run when that is earlier than the end
 of the window, and otherwise 7 days before that end (7 days before today when the end is left at
