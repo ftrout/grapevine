@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { test } from 'node:test';
 import { TOOLS, UNTRUSTED_NOTICE, createHandler } from '../plugin/server/lib/handler.mjs';
+import { saveState } from '../plugin/server/lib/state.mjs';
 import { VERSION } from '../plugin/server/lib/version.mjs';
-import { fakeFetch, fakeResponse, idOf, post, tempDir } from './helpers.mjs';
+import { fakeFetch, fakeResponse, idOf, pauseSaveUntilAbort, post, tempDir } from './helpers.mjs';
 
 const NOW = () => new Date('2026-12-05T15:00:00Z');
 const ENV = { XAI_API_KEY: 'test-key' };
@@ -396,6 +397,87 @@ test('an empty, blank or unexpanded GRAPEVINE_MODEL uses the default model', asy
   }
 });
 
+test('HTTP 401 and 403 name the variable the key was read from and do not repeat the key', async () => {
+  const cases = [
+    [{ GRAPEVINE_XAI_API_KEY: 'grapevine-key-value', XAI_API_KEY: 'fallback-key-value' }, 'GRAPEVINE_XAI_API_KEY', 'grapevine-key-value'],
+    [{ XAI_API_KEY: 'fallback-key-value' }, 'XAI_API_KEY', 'fallback-key-value'],
+  ];
+  for (const status of [401, 403]) {
+    for (const [env, variable, key] of cases) {
+      const { fetchImpl } = fakeFetch({ status, json: { error: { message: `Incorrect API key provided: ${key}.` } } });
+      const response = await createHandler({ env, fetchImpl, now: NOW })(call('x_mentions', { terms: ['a'] }));
+      const text = response.result.content[0].text;
+      assert.equal(response.result.isError, true);
+      assert.equal(
+        text,
+        `The xAI API returned HTTP ${status}: Incorrect API key provided: [redacted]. The xAI API rejected the key. Set ${variable} again and restart the agent.`,
+      );
+      assert.equal(text.includes('grapevine-key-value'), false);
+      assert.equal(text.includes('fallback-key-value'), false);
+    }
+  }
+});
+
+test('HTTP 404 names the model that was sent and how GRAPEVINE_MODEL sets it', async () => {
+  const cases = [
+    [ENV, 'grok-4.7'],
+    [{ ...ENV, GRAPEVINE_MODEL: 'grok-retired' }, 'grok-retired'],
+  ];
+  for (const [env, model] of cases) {
+    const { fetchImpl, calls } = fakeFetch({ status: 404, json: { error: { message: 'The model does not exist' } } });
+    const response = await createHandler({ env, fetchImpl, now: NOW })(call('x_mentions', { terms: ['a'] }));
+    const text = response.result.content[0].text;
+    assert.equal(response.result.isError, true);
+    assert.equal(calls[0].body.model, model);
+    assert.equal(
+      text,
+      `The xAI API returned HTTP 404: The model does not exist. The model ${model} was sent. GRAPEVINE_MODEL sets it, and leaving it unset uses the default model.`,
+    );
+  }
+});
+
+test('HTTP 429 says the rate limit or spending limit was reached and to wait', async () => {
+  const expected =
+    "The xAI API returned HTTP 429: Rate limit reached. The xAI API's rate limit or the account's spending limit was reached. Wait before calling again.";
+  const mentions = fakeFetch({ status: 429, json: { error: { message: 'Rate limit reached' } } });
+  const mentionsResponse = await createHandler({ env: ENV, fetchImpl: mentions.fetchImpl, now: NOW })(call('x_mentions', { terms: ['a'] }));
+  assert.equal(mentionsResponse.result.isError, true);
+  assert.equal(mentionsResponse.result.content[0].text, expected);
+
+  const thread = fakeFetch({ status: 429, json: { error: { message: 'Rate limit reached' } } });
+  const threadResponse = await createHandler({ env: ENV, fetchImpl: thread.fetchImpl, now: NOW })(
+    call('x_thread', { url: 'https://x.com/someone/status/1234567890' }),
+  );
+  assert.equal(threadResponse.result.isError, true);
+  assert.equal(threadResponse.result.content[0].text, expected);
+});
+
+test('HTTP 400 gains no advice about the key, the model or a limit', async () => {
+  const { fetchImpl } = fakeFetch({ status: 400, json: { error: { message: 'Bad request' } } });
+  const response = await createHandler({ env: ENV, fetchImpl, now: NOW })(call('x_mentions', { terms: ['a'] }));
+  assert.equal(response.result.isError, true);
+  assert.equal(response.result.content[0].text, 'The xAI API returned HTTP 400: Bad request');
+});
+
+test('a long GRAPEVINE_MODEL with a control character is cleaned and capped in an HTTP 404 error', async () => {
+  const raw = `grok-\u0007${'m'.repeat(200)}`;
+  const shown = `grok- ${'m'.repeat(93)}…`;
+  assert.equal(shown.length, 100);
+  const { fetchImpl, calls } = fakeFetch({ status: 404, json: { error: { message: 'model does not exist' } } });
+  const response = await createHandler({ env: { ...ENV, GRAPEVINE_MODEL: raw }, fetchImpl, now: NOW })(
+    call('x_mentions', { terms: ['a'] }),
+  );
+  const text = response.result.content[0].text;
+  assert.equal(response.result.isError, true);
+  assert.equal(calls[0].body.model, raw, 'the request still sends the model as it was set');
+  assert.equal(
+    text,
+    `The xAI API returned HTTP 404: model does not exist. The model ${shown} was sent. GRAPEVINE_MODEL sets it, and leaving it unset uses the default model.`,
+  );
+  assert.equal(text.includes('\u0007'), false);
+  assert.equal(text.includes('m'.repeat(100)), false);
+});
+
 test('x_thread returns the thread and rejects anything that is not a post link', async () => {
   const { fetchImpl, calls } = fakeFetch(
     fakeResponse({
@@ -705,6 +787,97 @@ test('a cancelled call stops the request, gets no reply and records nothing', as
 
   // A cancellation for a request that is not running is ignored.
   assert.equal(await handle(cancel(987654)), null);
+});
+
+test('a call cancelled while the seen list is saved records nothing', async (t) => {
+  const cancel = (id) => ({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } });
+  const prior = `${JSON.stringify({ version: 1, last_run: '2026-11-20', seen: { [idOf(9)]: '2026-11-20' } }, null, 2)}\n`;
+
+  const dir = await tempDir(t);
+  await mkdir(path.join(dir, '.grapevine'));
+  await writeFile(seenFile(dir), prior);
+  const { fetchImpl } = fakeFetch(fakeResponse({ payload: { items: [post(1), post(2)] } }));
+  const pausing = pauseSaveUntilAbort(saveState);
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW, saveState: pausing.saveState });
+  const request = call('x_mentions', { project_dir: dir, terms: ['a'] });
+  const pending = handle(request);
+  await pausing.started;
+  assert.equal(await handle(cancel(request.id)), null);
+  assert.equal(await pending, null, 'no response is sent for a cancelled request');
+  assert.equal(await readFile(seenFile(dir), 'utf8'), prior, 'last_run and the old ids are unchanged, and the new ids are absent');
+  assert.deepEqual(await readdir(path.join(dir, '.grapevine')), ['seen.json']);
+
+  // No seen.json before the call. The cancelled save removes it again, so last_run stays unset.
+  const freshDir = await tempDir(t);
+  const freshFetch = fakeFetch(fakeResponse({ payload: { items: [post(1)] } }));
+  const freshPause = pauseSaveUntilAbort(saveState);
+  const freshHandle = createHandler({
+    env: ENV,
+    fetchImpl: freshFetch.fetchImpl,
+    now: NOW,
+    saveState: freshPause.saveState,
+  });
+  const freshRequest = call('x_mentions', { project_dir: freshDir, terms: ['a'] });
+  const freshPending = freshHandle(freshRequest);
+  await freshPause.started;
+  assert.equal(await freshHandle(cancel(freshRequest.id)), null);
+  assert.equal(await freshPending, null);
+  await assert.rejects(readFile(seenFile(freshDir)), { code: 'ENOENT' });
+  const leftover = await readdir(path.join(freshDir, '.grapevine')).catch((err) =>
+    err?.code === 'ENOENT' ? [] : Promise.reject(err),
+  );
+  assert.deepEqual(leftover, [], 'the cancelled save leaves no temporary file');
+});
+
+test('undoing a save cancelled in progress leaves posts another call recorded', async (t) => {
+  const dir = await tempDir(t);
+  await mkdir(path.join(dir, '.grapevine'));
+  await writeFile(
+    seenFile(dir),
+    `${JSON.stringify({ version: 1, last_run: '2026-11-20', seen: { [idOf(9)]: '2026-11-20' } }, null, 2)}\n`,
+  );
+
+  let unblockSearch;
+  const searchBlocked = new Promise((resolve) => {
+    unblockSearch = resolve;
+  });
+  let markSearching;
+  const searchStarted = new Promise((resolve) => {
+    markSearching = resolve;
+  });
+  let fetches = 0;
+  const responses = [fakeResponse({ payload: { items: [post(1)] } }), fakeResponse({ payload: { items: [post(2)] } })];
+  const fetchImpl = async () => {
+    fetches += 1;
+    const mine = fetches;
+    if (mine === 1) {
+      markSearching();
+      await searchBlocked;
+    }
+    return { ok: true, status: 200, text: async () => JSON.stringify(responses[mine - 1]) };
+  };
+
+  const pausing = pauseSaveUntilAbort(saveState, (state) => Object.hasOwn(state.seen, idOf(1)));
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW, saveState: pausing.saveState });
+  const cancel = (id) => ({ jsonrpc: '2.0', method: 'notifications/cancelled', params: { requestId: id } });
+
+  const first = call('x_mentions', { project_dir: dir, terms: ['a'] });
+  const pendingFirst = handle(first);
+  await searchStarted;
+  const second = await handle(call('x_mentions', { project_dir: dir, terms: ['a'] }));
+  assert.equal(second.result.isError, undefined, second.result.content[0].text);
+  const afterSecond = await readFile(seenFile(dir), 'utf8');
+  assert.equal(afterSecond.includes(idOf(1)), false, 'the first call has not recorded yet');
+  assert.equal(afterSecond.includes(idOf(2)), true, 'the second call recorded its post');
+  assert.equal(afterSecond.includes(idOf(9)), true, 'the post that was already there stays');
+  const saved = JSON.parse(afterSecond);
+  assert.equal(saved.last_run, '2026-12-05', 'the second call moved last_run');
+
+  unblockSearch();
+  await pausing.started;
+  assert.equal(await handle(cancel(first.id)), null);
+  assert.equal(await pendingFirst, null, 'the cancelled call gets no reply');
+  assert.equal(await readFile(seenFile(dir), 'utf8'), afterSecond, 'rolling it back leaves the second call alone');
 });
 
 function unread(posts, costTicks, users = 0) {

@@ -227,6 +227,12 @@ test('the digest skill states the terms and budget before a search and asks firs
   assert.match(text, /When `max_posts` in the config is above 50, .* search only after the user says yes/);
 });
 
+test('the digest skill says what to print when a post has no date', async () => {
+  const text = await flat('plugin/skills/grapevine/SKILL.md');
+  assert.match(text, /Print `posted_at` after the author when it is a date \(`@author, 2026-12-01`\)/);
+  assert.match(text, /When `posted_at` is null, print the author and no date \(`@author`\)/);
+});
+
 test('the digest skill names posts left out as already shown', async () => {
   const text = await flat('plugin/skills/grapevine/SKILL.md');
   assert.match(text, /`counts\.hidden_as_already_seen`/);

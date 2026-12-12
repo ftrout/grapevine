@@ -62,6 +62,8 @@ anyone, or creates or edits issues.
    window. Do not pass `terms` unless the user asked for different ones; the tool reads them from
    the config. An empty `terms` list falls back to the config too.
    If the tool reports that `GRAPEVINE_XAI_API_KEY` is not set, relay its instructions and stop.
+   If the tool error says the xAI API rejected the key, names the model that was sent, or says
+   to wait before calling again, relay that text and stop.
    When `x_mentions` returns an error saying the mentions could not be read, relay the error
    text word for word, including the billing sentence. Write no digest and no "Fetched P posts
    and kept 0" or billed-empty line. Do not retry on your own. Say that running again with
@@ -156,6 +158,8 @@ anyone, or creates or edits issues.
 
    Rules for the digest:
    - Summarise in your own words. Quote at most a short phrase from any post.
+   - Print `posted_at` after the author when it is a date (`@author, 2026-12-01`). When
+     `posted_at` is null, print the author and no date (`@author`).
    - Mark an item "(unverified link)" when its `verified` field is false, and "(may not be about
      this project)" when its `confidence` is `low`.
    - `verified` means only that the API cited that post id: the author, date and excerpt are as

@@ -84,7 +84,7 @@ export function prune(state, today) {
   return { ...state, seen: Object.fromEntries(entries) };
 }
 
-export async function saveState(projectDir, state) {
+async function replaceStateFile(projectDir, contents) {
   const dir = path.join(projectDir, STATE_DIR);
   // Writing through a link would put the file outside the project.
   if (await isSymlink(dir)) throw new Error(`${STATE_DIR} is a symbolic link`);
@@ -94,12 +94,49 @@ export async function saveState(projectDir, state) {
   const tmp = `${file}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
   try {
     // 'wx' creates the file and fails if anything, a link included, already has the name.
-    await writeFile(tmp, `${JSON.stringify(state, null, 2)}\n`, { encoding: 'utf8', flag: 'wx' });
+    const options = { flag: 'wx' };
+    if (typeof contents === 'string') options.encoding = 'utf8';
+    await writeFile(tmp, contents, options);
     await rename(tmp, file);
   } catch (err) {
     await rm(tmp, { force: true }).catch(() => {});
     throw err;
   }
+}
+
+export async function saveState(projectDir, state) {
+  await replaceStateFile(projectDir, `${JSON.stringify(state, null, 2)}\n`);
+}
+
+/**
+ * What to put back if a save is abandoned before the reply goes out.
+ * `absent`: there was no file. `bytes`: a regular file of at most MAX_STATE_BYTES, copied whole.
+ * `loaded`: the file cannot be copied (not a regular file, or over the cap). The caller rewrites
+ * the state it had loaded, which is empty for a file this server refused to read.
+ */
+export async function captureStateFile(projectDir) {
+  const file = path.join(projectDir, STATE_DIR, STATE_FILE);
+  try {
+    const info = await lstat(file);
+    if (!info.isFile() || info.size > MAX_STATE_BYTES) return { kind: 'loaded' };
+    return { kind: 'bytes', bytes: await readFile(file) };
+  } catch (err) {
+    if (err?.code === 'ENOENT') return { kind: 'absent' };
+    return { kind: 'loaded' };
+  }
+}
+
+/** Undo a save. `captured` is from `captureStateFile` before that save. `state` is the loaded state. */
+export async function rollbackStateFile(projectDir, captured, state) {
+  if (captured.kind === 'bytes') {
+    await replaceStateFile(projectDir, captured.bytes);
+    return;
+  }
+  if (captured.kind === 'absent') {
+    await rm(path.join(projectDir, STATE_DIR, STATE_FILE), { force: true });
+    return;
+  }
+  await saveState(projectDir, state);
 }
 
 const locks = new Map();

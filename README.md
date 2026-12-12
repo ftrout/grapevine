@@ -47,7 +47,8 @@ Fetched 47 posts and kept 6.
 Cost: 47 posts fetched, $0.36.
 ```
 
-The dates in the heading are UTC, and the second is the last day searched.
+The dates in the heading are UTC, and the second is the last day searched. A post with no
+`posted_at` is printed with the author and the link, and no date after the handle.
 
 With no `from_date`, the search starts at the stored last run when that is earlier than the end
 of the window, and otherwise 7 days before that end (7 days before today when the end is left at
@@ -258,10 +259,17 @@ See [SECURITY.md](SECURITY.md) for how to report a vulnerability.
 - An error that arrives after the request was sent, such as a timeout, a dropped connection, an
   HTTP 5xx reply, or a reply that is not JSON, says that the call may still have been billed.
   The skills relay a tool error and do not call the tool again unless you ask.
+- An HTTP 401 or 403 says the xAI API rejected the key, names `GRAPEVINE_XAI_API_KEY` or
+  `XAI_API_KEY` (whichever was read), and says to set it again and restart the agent. The key
+  is not in the message. An HTTP 404 names the model that was sent and says that
+  `GRAPEVINE_MODEL` sets it, and that leaving it unset uses the default model. An HTTP 429 says
+  the xAI API's rate limit or the account's spending limit was reached and to wait before
+  calling again. In each case the message still starts with the API's own wording.
 - The list of posts already shown is protected against two calls in one server, not against two
   agents working in the same repository at the same time. Then a post can be listed twice.
 - When the host closes the server's input, searches still running are cancelled and record
-  nothing. Piping one request into the server and closing the input does not wait for a search.
+  nothing, including a search cancelled while the seen list is being saved. Piping one request
+  into the server and closing the input does not wait for a search.
 - Posts and classifications come from a language model and can be wrong. Items the API did not
   cite are marked as unverified; open the link before acting on one.
 - Projects whose name is a common word need qualified search terms to avoid noise.

@@ -1,6 +1,6 @@
 // Thin client for the one endpoint grapevine talks to: POST https://api.x.ai/v1/responses
 // with the server-side `x_search` tool. Docs: https://docs.grok.com/developers/tools/x-search
-import { HANDLE_RE } from './config.mjs';
+import { HANDLE_RE, isIsoDate } from './config.mjs';
 import { POSTS_PER_SEARCH, billedUsd, searchesForBudget } from './cost.mjs';
 import { RESPONSE_TOO_LARGE, httpsFetch } from './http.mjs';
 import { cleanText } from './text.mjs';
@@ -182,10 +182,12 @@ export function parseJsonLoose(text) {
   return null;
 }
 
+/** The leading YYYY-MM-DD when that day exists on the calendar, otherwise null. */
 function normalizeDateish(value) {
   if (typeof value !== 'string') return null;
   const match = /^\d{4}-\d{2}-\d{2}/.exec(value.trim());
-  return match ? match[0] : null;
+  if (!match || !isIsoDate(match[0])) return null;
+  return match[0];
 }
 
 function normalizeAuthor(value, fallback) {
@@ -272,8 +274,9 @@ function linkForPost(post, citedHandle) {
  * X post is dropped; a post the API did not cite is kept but marked `verified: false`.
  * `verified` vouches for the post id only. When a citation names a handle, both the author and
  * the url use it. Otherwise the url is the model's link and the author falls back to the handle
- * in that link, or to the author the model wrote when the link names none. The date and excerpt
- * are always as the model reported them.
+ * in that link, or to the author the model wrote when the link names none. The excerpt is as
+ * the model reported it. `posted_at` is that report's leading YYYY-MM-DD when the day exists,
+ * and null when it does not.
  * `readable` is false when the answer could not be parsed at all, which is different from a
  * search that found nothing.
  */
@@ -447,18 +450,30 @@ function withNote(message, note) {
 }
 
 // A 5xx can come back after xAI has done the work. A 4xx was refused, so it gets no billing
-// warning. A note that belongs to one 4xx status is returned from here.
-function httpStatusNote(status) {
+// warning. 401, 403, 404 and 429 add a sentence about what to change. Any other status adds
+// nothing. The model name in a 404 is the one that was sent, with invisible characters removed
+// and capped, the same way other text from outside is shown.
+function httpStatusNote(status, { keyVariable, model } = {}) {
   if (status >= 500 && status <= 599) return MAY_BE_BILLED;
+  if (status === 401 || status === 403) {
+    const variable = keyVariable === 'XAI_API_KEY' ? 'XAI_API_KEY' : 'GRAPEVINE_XAI_API_KEY';
+    return `The xAI API rejected the key. Set ${variable} again and restart the agent.`;
+  }
+  if (status === 404) {
+    return `The model ${cleanText(model, 100)} was sent. GRAPEVINE_MODEL sets it, and leaving it unset uses the default model.`;
+  }
+  if (status === 429) {
+    return `The xAI API's rate limit or the account's spending limit was reached. Wait before calling again.`;
+  }
   return '';
 }
 
-function httpFailureMessage(status, detail) {
-  return withNote(`The xAI API returned HTTP ${status}: ${detail}`, httpStatusNote(status));
+function httpFailureMessage(status, detail, context) {
+  return withNote(`The xAI API returned HTTP ${status}: ${detail}`, httpStatusNote(status, context));
 }
 
 /** `signal` lets the caller abandon the request, for example when the client cancels the tool call. */
-export async function callResponses({ apiKey, body, fetchImpl = httpsFetch, timeoutMs = MIN_API_TIMEOUT_MS, signal }) {
+export async function callResponses({ apiKey, body, fetchImpl = httpsFetch, timeoutMs = MIN_API_TIMEOUT_MS, signal, keyVariable }) {
   if (signal?.aborted) throw new CancelledError();
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
@@ -501,7 +516,7 @@ export async function callResponses({ apiKey, body, fetchImpl = httpsFetch, time
     }
     // An error body can repeat the key it was sent, so it is redacted before it is cut to length.
     const detailText = cleanText(redact(String(detail), apiKey), 300);
-    throw new XaiError(httpFailureMessage(res.status, detailText), res.status);
+    throw new XaiError(httpFailureMessage(res.status, detailText, { keyVariable, model: body?.model }), res.status);
   }
   try {
     return JSON.parse(raw);
