@@ -85,3 +85,10 @@
   run is older, the result names the days that were not searched and how to pass `from_date`
   to search them. A search that was shortened this way and ran up to today still moves
   `last_run` to today.
+- An HTTP 401 or 403 says the xAI API rejected the key, names `GRAPEVINE_XAI_API_KEY` or
+  `XAI_API_KEY` (whichever was read), and says to set it again and restart the agent. An HTTP
+  404 names the model that was sent and says that `GRAPEVINE_MODEL` sets it and that leaving it
+  unset uses the default model. An HTTP 429 says the rate limit or the account's spending limit
+  was reached and to wait before calling again. The API's own message still comes first, with
+  the key redacted. A model name repeated from `GRAPEVINE_MODEL` loses invisible characters and
+  is capped at 100 characters. Any other status gains no such advice.
