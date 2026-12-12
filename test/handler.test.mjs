@@ -969,6 +969,95 @@ test('last_run stays where it is when the answer came from no search', async (t)
   assert.equal((await readSeen(dir)).last_run, '2026-12-05');
 });
 
+const noSearchAnswer = (items, citedUrls = []) =>
+  fakeResponse({
+    payload: { items },
+    citedUrls,
+    usage: { x_search_calls: 0, x_posts_fetched: 0, x_users_fetched: 0 },
+  });
+
+test('a no-search answer adds no post id and does not create seen.json', async (t) => {
+  const missing = await tempDir(t);
+  const existing = await tempDir(t);
+  await mkdir(path.join(existing, '.grapevine'));
+  const before = { version: 1, last_run: '2026-12-01', seen: { [idOf(9)]: '2026-11-30' } };
+  await writeFile(seenFile(existing), `${JSON.stringify(before, null, 2)}\n`);
+  const rawBefore = await readFile(seenFile(existing), 'utf8');
+  const { fetchImpl } = fakeFetch(noSearchAnswer([post(1), post(2)]), noSearchAnswer([post(1), post(2)]));
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+
+  await handle(call('x_mentions', { project_dir: missing, terms: ['a'] }));
+  await assert.rejects(readFile(seenFile(missing)), { code: 'ENOENT' });
+
+  await handle(call('x_mentions', { project_dir: existing, terms: ['a'] }));
+  const state = await readSeen(existing);
+  assert.equal(state.last_run, '2026-12-01');
+  assert.deepEqual(state.seen, { [idOf(9)]: '2026-11-30' });
+  assert.equal(Object.hasOwn(state.seen, idOf(1)), false);
+  assert.equal(Object.hasOwn(state.seen, idOf(2)), false);
+  assert.equal(await readFile(seenFile(existing), 'utf8'), rawBefore);
+});
+
+test('a no-search answer still returns its posts and warns they were not recorded', async () => {
+  const { fetchImpl } = fakeFetch(noSearchAnswer([post(1), post(2)], [post(1).url]));
+  const payload = payloadOf(
+    await createHandler({ env: ENV, fetchImpl, now: NOW })(call('x_mentions', { terms: ['a'] })),
+  );
+  assert.deepEqual(
+    payload.items.map((item) => [item.id, item.verified]),
+    [
+      [idOf(1), true],
+      [idOf(2), false],
+    ],
+  );
+  const warnings = payload.warnings.join(' ');
+  assert.match(warnings, /The model ran no searches/);
+  assert.match(warnings, /These posts were not recorded as shown/);
+});
+
+test('posts already in seen.json stay hidden in a no-search answer unless include_seen is true', async (t) => {
+  const dir = await tempDir(t);
+  await mkdir(path.join(dir, '.grapevine'));
+  const before = { version: 1, last_run: '2026-12-01', seen: { [idOf(1)]: '2026-12-01' } };
+  await writeFile(seenFile(dir), `${JSON.stringify(before, null, 2)}\n`);
+  const { fetchImpl } = fakeFetch(
+    noSearchAnswer([post(1), post(2)], [post(1).url, post(2).url]),
+    noSearchAnswer([post(1), post(2)], [post(1).url, post(2).url]),
+  );
+  const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
+
+  const hidden = payloadOf(await handle(call('x_mentions', { project_dir: dir, terms: ['a'] })));
+  assert.deepEqual(hidden.items.map((item) => item.id), [idOf(2)]);
+  assert.equal(hidden.counts.hidden_as_already_seen, 1);
+
+  const shown = payloadOf(await handle(call('x_mentions', { project_dir: dir, terms: ['a'], include_seen: true })));
+  assert.deepEqual(shown.items.map((item) => item.id), [idOf(1), idOf(2)]);
+  assert.equal(shown.counts.hidden_as_already_seen, 0);
+
+  assert.deepEqual(await readSeen(dir), before);
+});
+
+test('a response with no usage block still records its posts', async (t) => {
+  const dir = await tempDir(t);
+  const noUsageBlock = fakeResponse({ payload: { items: [post(1), post(2)] }, citedUrls: [post(1).url] });
+  delete noUsageBlock.usage.server_side_tool_usage_details;
+  const { fetchImpl } = fakeFetch(noUsageBlock);
+  const payload = payloadOf(
+    await createHandler({ env: ENV, fetchImpl, now: NOW })(call('x_mentions', { project_dir: dir, terms: ['a'] })),
+  );
+  assert.deepEqual(
+    payload.items.map((item) => [item.id, item.verified]),
+    [
+      [idOf(1), true],
+      [idOf(2), false],
+    ],
+  );
+  assert.doesNotMatch(payload.warnings.join(' '), /ran no searches/);
+  const state = await readSeen(dir);
+  assert.equal(state.last_run, '2026-12-05');
+  assert.deepEqual(Object.keys(state.seen).sort(), [idOf(1), idOf(2)].sort());
+});
+
 test('tool results are JSON without indentation', async () => {
   const { fetchImpl } = fakeFetch(fakeResponse({ payload: { items: [post(1)], summary: 's', posts: [post(1)] } }));
   const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
