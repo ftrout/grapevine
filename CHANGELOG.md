@@ -49,6 +49,9 @@
   links. The config must be a regular file of at most 64 KB.
 - A timeout, and a reply that is not JSON, say that the request was sent and may still have been
   billed.
+- A dropped connection, such as a reset or a broken pipe, and an HTTP 5xx reply say that the
+  request was sent and may still have been billed. A failure that shows the connection was never
+  made, such as `ENOTFOUND`, does not. An HTTP 4xx reply does not either.
 - The xAI key is removed from an HTTP error body that repeats it.
 - A `tools/call` sent without an id is not run.
 - `last_run` stays where it is when the usage block reports that no search ran, and the result

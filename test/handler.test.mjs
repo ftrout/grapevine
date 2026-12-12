@@ -911,6 +911,35 @@ test('when the retry fails, the error still says what the first call was billed'
   assert.match(text, /The retry failed: Could not reach the xAI API: socket hang up/);
 });
 
+test('when a retry fails with a dropped connection or an HTTP 5xx, the error keeps the first bill and warns about the retry', async () => {
+  const warning = 'The request was sent, so it may still have been billed.';
+  const retries = [
+    [
+      Object.assign(new Error('socket hang up'), { code: 'ECONNRESET' }),
+      `The retry failed: Could not reach the xAI API: socket hang up (ECONNRESET). ${warning}`,
+    ],
+    [
+      { status: 504, json: { error: { message: 'gateway timeout' } } },
+      `The retry failed: The xAI API returned HTTP 504: gateway timeout. ${warning}`,
+    ],
+  ];
+  for (const [retryFailure, retryText] of retries) {
+    for (const [name, args, lead] of [
+      ['x_mentions', { terms: ['acme'], retry_on_unreadable: true }, /^The mentions could not be read\./],
+      ['x_thread', { url: `https://x.com/dev_1/status/${idOf(1)}`, retry_on_unreadable: true }, /^The thread could not be read\./],
+    ]) {
+      const { fetchImpl, calls } = fakeFetch(unread(5, 525000000), retryFailure);
+      const response = await createHandler({ env: ENV, fetchImpl, now: NOW })(call(name, args));
+      const text = response.result.content[0].text;
+      assert.equal(response.result.isError, true, name);
+      assert.equal(calls.length, 2, `${name} retried once`);
+      assert.match(text, lead);
+      assert.match(text, /The first call was billed \$0\.0525 for 5 posts fetched\./);
+      assert.equal(text.includes(retryText), true, text);
+    }
+  }
+});
+
 test('a tools/call sent as a notification is not run', async () => {
   const { fetchImpl, calls } = fakeFetch(fakeResponse({ payload: { items: [post(1)] } }));
   const handle = createHandler({ env: ENV, fetchImpl, now: NOW });
