@@ -85,6 +85,8 @@
   run is older, the result names the days that were not searched and how to pass `from_date`
   to search them. A search that was shortened this way and ran up to today still moves
   `last_run` to today.
+- CodeQL scans JavaScript, TypeScript, and GitHub Actions workflows on pushes and pull requests
+  to `main`, and once a week.
 - An empty `terms` list on `x_mentions`, or a list whose entries are all empty after cleaning,
   falls back to the terms in `.grapevine.json`. A list with at least one real term still
   replaces the config. When the call and the config both have none, the call fails with
