@@ -85,6 +85,8 @@
   run is older, the result names the days that were not searched and how to pass `from_date`
   to search them. A search that was shortened this way and ran up to today still moves
   `last_run` to today.
+- CodeQL scans JavaScript, TypeScript, and GitHub Actions workflows on pushes and pull requests
+  to `main`, and once a week.
 - `posted_at` on a mention or a thread post is a real calendar day (`YYYY-MM-DD`) or null.
   A value such as `9999-99-99` or `2026-02-31` is returned as null, and the post is still
   included. A timestamp that starts with a real day, such as `2026-12-01T10:15:00Z`, is still
